@@ -136,7 +136,9 @@ def detect_lines(img):
                 break
             y += TILE - OVL
     for l in lines:
+        refine_line_ocr(img, l, ocr)
         restore_spaces(img, l)
+        l.text = clean_ocr_text(l.text)
     return lines
 
 
@@ -157,7 +159,151 @@ def _load_splitter():
     return _split_fn
 
 
-def ink_gaps(img, box, min_frac=0.13):
+def _word_spans(img, box, min_frac=0.24):
+    """Find word x-spans [(wx0, wx1), ...] and estimated bg color for a line on a flat background."""
+    x0, y0, x1, y1 = box
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+    h = y1 - y0
+    if x1 - x0 < 8 or h < 6:
+        return None, None
+    crop = img[y0:y1, x0:x1].astype(np.int16)
+    edge = np.concatenate([crop[0], crop[-1], crop[:, 0], crop[:, -1]])
+    bg = np.median(edge, axis=0)
+    if (np.abs(edge - bg).max(axis=1) < 35).mean() < 0.75:
+        return None, None
+    ink = (np.abs(crop - bg).max(axis=2) > 55).any(axis=0)
+    cols = np.where(ink)[0]
+    if len(cols) < 4:
+        return None, None
+    thresh = max(4, int(min_frac * h))
+    spans = []
+    start = prev = int(cols[0])
+    for c in cols[1:]:
+        c = int(c)
+        if c - prev - 1 >= thresh:
+            spans.append((x0 + start, x0 + prev + 1))
+            start = c
+        prev = c
+    spans.append((x0 + start, x0 + prev + 1))
+    bg_col = tuple(int(v) for v in bg)
+    return spans, bg_col
+
+
+def _text_cost(text):
+    """Lower = reads more like real English. Unknown tokens cost more the longer they are."""
+    total = 0.0
+    for tok in text.split():
+        w = re.sub(r"[^a-z']", "", tok.lower())
+        if w:
+            total += _wordcost.get(w, 2.5 * len(w))
+    return total
+
+
+def recognize_crop(ocr, crop):
+    """Recognition-only pass on one word crop. Returns (text, score) or None.
+    (rapidocr_onnxruntime ignores use_det=False, so call its recognizer directly.)"""
+    try:
+        rec_res, _ = ocr.text_recognizer([crop])
+        if rec_res:
+            text, score = rec_res[0][0], rec_res[0][1]
+            return str(text), float(score)
+        return None
+    except Exception:
+        pass
+    try:  # fallback: full pipeline on the crop, joined left to right
+        res, _ = ocr(crop)
+        if not res:
+            return None
+        res = sorted(res, key=lambda r: min(pt[0] for pt in r[0]))
+        return " ".join(str(r[1]) for r in res), sum(float(r[2]) for r in res) / len(res)
+    except Exception:
+        return None
+
+
+def refine_line_ocr(img, line, ocr):
+    """Re-recognize flat-background lines at the word level with clean padding and upscaling.
+    Fixes RapidOCR space collapse, U->L comic glyph confusion, and truncated ellipses (... -> ..)."""
+    x0, y0, x1, y1 = line.box
+    H, W = img.shape[:2]
+    h = y1 - y0
+    if h < 6 or x1 - x0 < 8:
+        return
+    spans, bg_col = _word_spans(img, line.box)
+    if not spans:
+        return
+    # Skip if already high-res single word with no missing spaces
+    if len(spans) == 1 and h >= 44:
+        return
+    pad_y = max(4, min(10, int(0.25 * h)))
+    pad_x = max(4, min(10, int(0.25 * h)))
+    sy0, sy1 = max(0, y0 - 2), min(H, y1 + 2)
+    scale = min(2.5, max(1.5, 44.0 / h)) if h < 44 else 1.0
+    words, scores = [], []
+    for wx0, wx1 in spans:
+        sub = img[sy0:sy1, wx0:wx1]
+        if sub.size == 0:
+            continue
+        padded = cv2.copyMakeBorder(sub, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_CONSTANT, value=bg_col)
+        if scale > 1.0:
+            padded = cv2.resize(padded, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        rec = recognize_crop(ocr, padded)
+        if rec is None:
+            return
+        wtxt, wsc = rec
+        wtxt = wtxt.strip()
+        if not wtxt:
+            return
+        words.append(wtxt)
+        scores.append(wsc)
+    if not words:
+        return
+    avg_score = sum(scores) / len(scores)
+    # For a single-word line, only replace if the padded/upscaled read is more confident.
+    min_req = line.score if len(spans) == 1 else max(0.55, line.score - 0.15)
+    new_text = " ".join(words)
+    # Only keep the word-level re-read if it reads more like real words than what we had.
+    # (Guards against clipped letters such as "SW EET" or "OU...".)
+    if avg_score >= min_req and _load_splitter() and _text_cost(new_text) <= _text_cost(line.text):
+        line.text = new_text
+        line.score = avg_score
+
+
+def clean_ocr_text(text):
+    """Fix common comic-font OCR glitches: truncated ellipses (.. -> ...),
+    stray lowercase letters in ALL-CAPS words (GROwN -> GROWN), and U/L confusion (MLCH -> MUCH)."""
+    text = re.sub(r"\.{2,}", "...", text)
+    _load_splitter()
+    toks = text.split(" ")
+    out = []
+    for t in toks:
+        letters = [c for c in t if c.isalpha()]
+        if len(letters) >= 3 and letters[0].isupper() and sum(c.isupper() for c in letters) / len(letters) >= 0.65:
+            t = t.upper()
+        if _wordcost:
+            m = re.fullmatch(r"([^A-Za-z0-9]*)([A-Z0-9]{3,})([^A-Za-z0-9]*)", t)
+            if m and m.group(2).lower() not in _wordcost:
+                core = m.group(2)
+                cands = []
+                for old, new in (("LI", "U"), ("L", "U"), ("0", "O"), ("1", "I")):
+                    start = 0
+                    while True:
+                        idx = core.find(old, start)
+                        if idx < 0:
+                            break
+                        cand = core[:idx] + new + core[idx + len(old):]
+                        cost = _wordcost.get(cand.lower())
+                        if cost is not None and cost < 11.5:
+                            cands.append((cost, cand))
+                        start = idx + 1
+                if cands:
+                    cands.sort(key=lambda x: x[0])
+                    t = m.group(1) + cands[0][1] + m.group(3)
+        out.append(t)
+    return " ".join(out)
+
+
+def ink_gaps(img, box, min_frac=0.22):
     """Count the clearly visible gaps between words inside one OCR line box."""
     x0, y0, x1, y1 = box
     H, W = img.shape[:2]
@@ -172,7 +318,7 @@ def ink_gaps(img, box, min_frac=0.13):
     if len(cols) < 4:
         return 0
     ink = ink[cols[0]:cols[-1] + 1]
-    thresh = max(3, int(min_frac * (y1 - y0)))
+    thresh = max(4, int(min_frac * (y1 - y0)))
     gaps, run = 0, 0
     for v in ink:
         if v:
@@ -187,9 +333,6 @@ def ink_gaps(img, box, min_frac=0.13):
 def restore_spaces(img, line):
     """OCR often drops the narrow spaces of comic fonts ("JUSTLOOKHOW", "GROWN!FEELS").
     If the pixels show more word gaps than the text has spaces, split the likeliest merged words."""
-    split = _load_splitter()
-    if not split:
-        return
     missing = ink_gaps(img, line.box) - line.text.count(" ")
     if missing <= 0:
         return
@@ -207,6 +350,10 @@ def restore_spaces(img, line):
         missing -= use
         out.extend(pieces)
     toks = out
+    split = _load_splitter()
+    if not split or missing <= 0:
+        line.text = " ".join(toks)
+        return
     # 2) words run together: "JUSTLOOKHOW", "THEMOUT"
     cands = []
     for ti, t in enumerate(toks):
