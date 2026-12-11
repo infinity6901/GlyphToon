@@ -135,7 +135,102 @@ def detect_lines(img):
             if y1 == H:
                 break
             y += TILE - OVL
+    for l in lines:
+        restore_spaces(img, l)
     return lines
+
+
+_wordcost = None
+_split_fn = None
+
+
+def _load_splitter():
+    global _wordcost, _split_fn
+    if _split_fn is None:
+        try:
+            import wordninja
+
+            _wordcost = wordninja.DEFAULT_LANGUAGE_MODEL._wordcost
+            _split_fn = wordninja.split
+        except Exception:
+            _split_fn = False
+    return _split_fn
+
+
+def ink_gaps(img, box, min_frac=0.13):
+    """Count the clearly visible gaps between words inside one OCR line box."""
+    x0, y0, x1, y1 = box
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+    if x1 - x0 < 8 or y1 - y0 < 6:
+        return 0
+    crop = img[y0:y1, x0:x1].astype(np.int16)
+    edge = np.concatenate([crop[0], crop[-1], crop[:, 0], crop[:, -1]])
+    bg = np.median(edge, axis=0)
+    ink = (np.abs(crop - bg).max(axis=2) > 60).any(axis=0)
+    cols = np.where(ink)[0]
+    if len(cols) < 4:
+        return 0
+    ink = ink[cols[0]:cols[-1] + 1]
+    thresh = max(3, int(min_frac * (y1 - y0)))
+    gaps, run = 0, 0
+    for v in ink:
+        if v:
+            if run >= thresh:
+                gaps += 1
+            run = 0
+        else:
+            run += 1
+    return gaps
+
+
+def restore_spaces(img, line):
+    """OCR often drops the narrow spaces of comic fonts ("JUSTLOOKHOW", "GROWN!FEELS").
+    If the pixels show more word gaps than the text has spaces, split the likeliest merged words."""
+    split = _load_splitter()
+    if not split:
+        return
+    missing = ink_gaps(img, line.box) - line.text.count(" ")
+    if missing <= 0:
+        return
+    toks = line.text.split(" ")
+    # 1) sentence punctuation glued to the next word: "GROWN!FEELS", "POTATOES...JUST"
+    out = []
+    for t in toks:
+        pieces = re.split(r"(?<=[.!?,;:\u2026])(?=[A-Za-z]{2})", t) if missing > 0 and len(t) > 4 else [t]
+        # keep abbreviations such as "U.S." or "e.g." intact
+        if len(pieces) > 1 and any(len(p.strip(".!?,;:\u2026")) < 2 for p in pieces[:-1]):
+            pieces = [t]
+        use = min(len(pieces) - 1, max(missing, 0))
+        if use < len(pieces) - 1:
+            pieces = pieces[:use] + ["".join(pieces[use:])]
+        missing -= use
+        out.extend(pieces)
+    toks = out
+    # 2) words run together: "JUSTLOOKHOW", "THEMOUT"
+    cands = []
+    for ti, t in enumerate(toks):
+        m = re.fullmatch(r"([^A-Za-z]*)([A-Za-z][A-Za-z']{4,})([^A-Za-z]*)", t)
+        if not m or m.group(2).lower() in _wordcost:
+            continue
+        parts = split(m.group(2))
+        if len(parts) > 1 and "".join(parts).lower() == m.group(2).lower():
+            cands.append((len(m.group(2)), ti, m, parts))
+    cands.sort(key=lambda c: -c[0])
+    for _, ti, m, parts in cands:
+        if missing <= 0:
+            break
+        n = min(len(parts) - 1, missing)
+        while len(parts) - 1 > n:  # only room for n splits: re-join the shortest neighbours
+            k = min(range(len(parts) - 1), key=lambda i: len(parts[i]) + len(parts[i + 1]))
+            parts[k:k + 2] = [parts[k] + parts[k + 1]]
+        word, pieces, pos = m.group(2), [], 0
+        for pc in parts:  # keep the OCR's own letters and case
+            pieces.append(word[pos:pos + len(pc)])
+            pos += len(pc)
+        toks[ti] = m.group(1) + " ".join(pieces) + m.group(3)
+        missing -= n
+    line.text = " ".join(toks)
 
 
 def group_lines(lines):
@@ -352,7 +447,8 @@ def layout_text(text, font_path, start_px, w_pref, w_lim, h_lim, spacing, bold):
             sw = int(round(px * bold))
             lines = wrap_words(words, font, max(10, width - 2 * sw))
             lh = px * 1.1 * spacing
-            if lh * len(lines) <= h_lim or px <= 7:
+            widest = max(font.getlength(w) for w in words)
+            if (lh * len(lines) <= h_lim and widest <= width - 2 * sw) or px <= 7:
                 return px, sw, lines, lh, width
             px -= 1
 

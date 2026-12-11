@@ -44,6 +44,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --windowed --name GlyphToon \
             --collect-all rapidocr_onnxruntime \
+            --collect-all wordninja \
             --hidden-import webview \
             glyphtoon.py
 
