@@ -499,6 +499,13 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
     # Dilate mask to cover outlines/halos, then compute feathered alpha for compositing
     # so pixels outside the mask remain untouched.
     mask_d = dilate_mask(mask, dilate)
+    keep = getattr(block, "keep", None)
+    if keep is not None and keep.size:  # pixels erased with the mask brush stay untouched
+        kc = np.zeros_like(mask)
+        ix0, iy0, ix1, iy1 = max(rx0, cx0), max(ry0, cy0), min(rx1, cx1), min(ry1, cy1)
+        if ix1 > ix0 and iy1 > iy0 and keep.shape[:2] == (ry1 - ry0, rx1 - rx0):
+            kc[iy0 - cy0:iy1 - cy0, ix0 - cx0:ix1 - cx0] = keep[iy0 - ry0:iy1 - ry0, ix0 - rx0:ix1 - rx0]
+        mask_d[kc > 0] = 0
     alpha = feather_mask(mask_d, feather)
     if alpha is None:
         alpha = (mask_d > 0).astype(np.float32)

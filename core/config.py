@@ -61,6 +61,11 @@ class Block:
     sfx_tilt: object = None  # per-bubble tilt override (degrees)
     sfx_outline: object = None  # per-bubble outline width override (px)
     sfx_shadow: object = None  # per-bubble shadow override
+    # manual mask brush (core/maskedit.py): the detector's mask is kept apart from the painted strokes
+    strokes: list = field(default_factory=list)
+    base_mask: object = None
+    base_roi: object = None
+    keep: object = None  # pixels the brush erased; cleaners must not dilate back over them
 
 
 @dataclass

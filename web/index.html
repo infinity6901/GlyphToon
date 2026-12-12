@@ -241,6 +241,16 @@
 
 <div class="scrim" id="scrim" onclick="closePanels()"></div>
 <div class="drop-ov" id="dropOv"><div class="drop-box">Drop images or .cbz files to open</div></div>
+<div id="maskBar" role="toolbar" aria-label="Mask brush">
+  <b id="maskTitle">Mask</b>
+  <button class="sm primary" id="maskAdd" aria-pressed="true" title="Paint over text that was missed so it gets cleaned">Paint</button>
+  <button class="sm" id="maskErase" aria-pressed="false" title="Wipe the mask off artwork that should be left alone">Erase</button>
+  <label class="mask-size">Size <input type="range" id="maskSize" min="2" max="60" value="12" aria-label="Brush size"><span id="vMaskSize">12</span></label>
+  <button class="sm" id="maskUndo" title="Undo the last stroke">Undo</button>
+  <button class="sm" id="maskReset" title="Throw away all strokes and go back to the automatic mask">Reset</button>
+  <button class="sm primary" id="maskDone" title="Finish (Esc)">Done</button>
+  <small id="maskHint">Red = what gets erased and redrawn.</small>
+</div>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <div class="modal-bg" id="settingsModal" onclick="if(event.target===this)closeSettings()">

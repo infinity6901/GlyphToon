@@ -30,13 +30,14 @@ from .config import (
     download_model,
 )
 from .ocr import (
-    SEAM_CACHE, _page_locks, _page_locks_guard,
+    SEAM_CACHE, _page_locks, _page_locks_guard, _lock_for_page,
     scan_page, get_device_status,
 )
 from .render import (
     sanitize_render_settings, list_fonts, _extract_font_zip,
     render_page, inspect_page,
 )
+from . import maskedit
 from .translate import (
     test_connection, translate_with_retry, TranslateCancelled,
 )
@@ -81,6 +82,8 @@ def block_json(b):
             "flat": b.flat, "auto": b.auto,
             "bg": list(b.bg), "color": list(b.color),
             "seam": b.seam, "seam_key": b.seam_key,
+            "strokes": len(getattr(b, "strokes", None) or []),
+            "mask_editable": maskedit.can_edit(b),
             "clean_mode": b.clean_mode,
             "sfx_cat": sfx_cat,
             "sfx_style": getattr(b, "sfx_style", None) or "auto",
@@ -252,6 +255,8 @@ class Handler(BaseHTTPRequestHandler):
                 "device": get_device_status(cfg),
                 "paths": {"output": OUT_DIR, "fonts": FONT_DIR, "models": MODELS_DIR, "settings": SETTINGS_PATH},
             })
+        if parts[:2] == ["api", "mask"] and len(parts) == 4:
+            return self.api_mask(parts[2], parts[3], write=False)
         if parts[:2] == ["api", "thumb"] and len(parts) == 3:
             return self.api_thumb(parts[2], parse_qs(u.query))
         if parts[:2] == ["api", "original"] and len(parts) == 3:
@@ -358,6 +363,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_render(parts[2], q.get("fmt", ["png"])[0], save=True)
             if len(parts) == 3 and parts[:2] == ["api", "preview_clean"]:
                 return self.api_preview_clean(parts[2])
+            if len(parts) == 4 and parts[:2] == ["api", "mask"]:
+                return self.api_mask(parts[2], parts[3], write=True)
         except ValueError as e:
             return self._fail(str(e), 400)
         except Exception as e:
@@ -682,6 +689,33 @@ class Handler(BaseHTTPRequestHandler):
         sent = {b["id"] for b in blocks if str(b.get("text", "")).strip()}
         missing = sorted(sent - set(out))  # bubbles the model skipped keep their OCR text
         self._send(200, {"translations": out, "sfx_tags": tags, "missing": missing, "usage": usage})
+
+    # --- manual mask brush (Phase 4) ---------------------------------------
+
+    def api_mask(self, pid, bid, write):
+        """GET: the bubble's cleaning mask as a red overlay. POST {op: stroke|undo|reset, ...}:
+        edit it, then return the new overlay. Strokes are replayed on the detector's mask."""
+        page = PAGES.get(pid)
+        if not page:
+            return self._fail("unknown page", 404)
+        try:
+            bid = int(bid)
+        except ValueError:
+            return self._fail("bubble id must be a number", 400)
+        if page.blocks is None:
+            return self._fail("Scan this page first.", 409)
+        block = next((b for b in page.blocks if b.id == bid), None)
+        if block is None:
+            return self._fail("bubble not found on this page", 404)
+        if not maskedit.can_edit(block):
+            return self._fail("This bubble has no editable mask (split bubbles and drawn boxes can't be brushed).", 400)
+        if write:
+            req = json.loads(self._body() or b"{}")
+            H, W = page.bgr.shape[:2]
+            with _lock_for_page(page.id):
+                maskedit.apply_op(block, str(req.get("op", "stroke")), req, W, H)
+                page.erase_cache.clear()  # keyed by bubble ids, not masks
+        self._send(200, maskedit.overlay(block))
 
     def api_translate_cancel(self):
         """Stop button: wake any translation that is waiting to retry and discard in-flight answers."""

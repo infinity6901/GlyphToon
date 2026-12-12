@@ -371,3 +371,16 @@ small{color:var(--mute);font-size:11.5px;line-height:1.4}
   #status{margin-left:0;flex-basis:100%}
   #view{padding:12px}
 }
+
+/* manual mask brush */
+.mask-cv{position:absolute;left:0;top:0;width:100%;height:100%;z-index:6;cursor:none;touch-action:none}
+.page-slot.masking .bx{pointer-events:none;opacity:.25}
+.mask-ring{position:absolute;z-index:7;border:2px solid #fff;outline:1px solid #000;border-radius:50%;pointer-events:none;transform:translate(-50%,-50%);display:none}
+#maskBar{
+  position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:30;display:none;align-items:center;gap:8px;
+  flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 24px);padding:8px 12px;border-radius:12px;
+  background:var(--card);border:1px solid var(--line,#8884);box-shadow:0 8px 28px rgba(0,0,0,.35);
+}
+#maskBar.on{display:flex}
+#maskBar .mask-size{display:flex;align-items:center;gap:6px;font-size:12px}
+#maskBar small{opacity:.7;font-size:11px}

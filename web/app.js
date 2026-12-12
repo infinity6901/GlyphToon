@@ -380,6 +380,7 @@ window.addEventListener('drop',e=>{dragN=0;$('dropOv').classList.remove('on');if
 window.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
     closeSettings();closeHelp();closeCleanCompare();closePanels();
+    if(maskEd){closeMaskEditor();return}
     if(addBubble)toggleAddBubble(false);
     document.querySelector('.draw-box')?.remove();
     return;
@@ -483,6 +484,7 @@ async function ensureScanned(p,idx,force=false){
   p.blocks.forEach(b=>{p.origTextById[b.id]=b.text});
 }
 async function select(i,{scroll=true}={}){
+  if(maskEd&&maskEd.i!==i)closeMaskEditor();
   if(i<0||i>=pages.length)return;
   ++selectN;
   const old=cur;
@@ -708,12 +710,19 @@ function drawBlocks(){
     const delBtn=document.createElement('button');delBtn.className='ghost sm';delBtn.textContent='Delete';
     delBtn.title=b.manual?'Remove this drawn bubble':'Restore the original lettering here (bubble will not be retyped)';
     delBtn.onclick=e=>{e.stopPropagation();deleteBlock(b)};
+    if(b.mask_editable&&!b.manual){
+      const maskBtn=document.createElement('button');maskBtn.className='ghost sm';
+      maskBtn.textContent=b.strokes?`Mask (${b.strokes})`:'Mask';
+      maskBtn.title='Paint or erase the area that gets cleaned for this bubble';
+      maskBtn.onclick=e=>{e.stopPropagation();openMaskEditor(b)};
+      head.appendChild(maskBtn);
+    }
     head.appendChild(ocrBtn);head.appendChild(copyBtn);head.appendChild(delBtn);
     cb.onchange=()=>{pushUndo(pages[cur]);b.enabled=cb.checked;d.classList.toggle('off',!b.enabled);updateBlkCount();syncSeamEdit(b);drawBoxesFor(cur);queue()};
     ta.addEventListener('focus',()=>pushUndo(pages[cur]));
     ta.oninput=()=>{b.text=ta.value;d.dataset.search=ta.value.toLowerCase();meta.textContent=wordMeta(b.text);autoResize(ta,b);syncSeamEdit(b);queue()};
     ta.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();focusNextBlock(ta)}};
-    head.onclick=e=>{if(e.target===cb||e.target===ocrBtn||e.target===copyBtn||e.target===delBtn)return;jump(b)};
+    head.onclick=e=>{if(e.target.tagName==='BUTTON'||e.target===cb)return;jump(b)};
     d.dataset.search=(b.text||'').toLowerCase();
     box.appendChild(d);
     autoResize(ta);
@@ -883,6 +892,7 @@ function applyCompare(){
   if(h)h.style.left=v+'%';
 }
 function setMode(m,keep=false){
+  if(maskEd&&m!=='orig')closeMaskEditor();
   mode=m;
   $('mRes').classList.toggle('on',m==='res');$('mRes').setAttribute('aria-pressed',m==='res');
   $('mCmp').classList.toggle('on',m==='cmp');$('mCmp').setAttribute('aria-pressed',m==='cmp');
@@ -1588,3 +1598,121 @@ applyPrefs();
 updateNav();
 loadFonts();
 loadAppSettings();
+
+
+// ---- manual mask brush: paint / erase the area that gets cleaned for one bubble
+let maskEd=null;   // {i,p,b,cv,ctx,ring,brush,r,stroke,chain}
+function maskStatus(res){
+  const n=res.strokes||0;
+  $('maskUndo').disabled=$('maskReset').disabled=!n;
+  maskEd.b.strokes=n;
+  $('maskTitle').textContent=`Mask · bubble #${maskEd.b.id+1}`+(n?` · ${n} stroke${n>1?'s':''}`:'');
+}
+function paintMaskOverlay(res){
+  const m=maskEd;if(!m)return;
+  m.ctx.clearRect(0,0,m.cv.width,m.cv.height);
+  const img=new Image();
+  img.onload=()=>{if(maskEd===m)m.ctx.drawImage(img,res.roi[0],res.roi[1])};
+  img.src='data:image/png;base64,'+res.png;
+  maskStatus(res);
+}
+async function openMaskEditor(b){
+  if(cur<0)return;
+  if(maskEd)closeMaskEditor();
+  if(addBubble)toggleAddBubble(false);
+  if(mode!=='orig')setMode('orig');
+  const i=cur,p=pages[i],slot=$('slot-'+i);
+  if(!slot)return;
+  try{
+    const res=await (await api(`/api/mask/${p.id}/${b.id}`)).json();
+    const cv=document.createElement('canvas');cv.width=p.w;cv.height=p.h;cv.className='mask-cv';
+    const ring=document.createElement('div');ring.className='mask-ring';
+    slot.appendChild(cv);slot.appendChild(ring);slot.classList.add('masking');
+    maskEd={i,p,b,cv,ctx:cv.getContext('2d'),ring,brush:'add',r:+$('maskSize').value,stroke:null,chain:Promise.resolve()};
+    setMaskBrush('add');updateMaskRing();
+    $('maskBar').classList.add('on');
+    paintMaskOverlay(res);
+    jump(b);
+    attachMaskPointer(maskEd);
+  }catch(err){toast('Could not open the mask: '+err.message)}
+}
+function setMaskBrush(m){
+  if(!maskEd)return;
+  maskEd.brush=m;
+  $('maskAdd').classList.toggle('primary',m==='add');$('maskAdd').setAttribute('aria-pressed',m==='add');
+  $('maskErase').classList.toggle('primary',m==='erase');$('maskErase').setAttribute('aria-pressed',m==='erase');
+}
+function updateMaskRing(){
+  const m=maskEd;if(!m)return;
+  m.r=+$('maskSize').value;$('vMaskSize').textContent=m.r;
+  m.ring.style.aspectRatio='1';
+  m.ring.style.width=(2*m.r/m.p.w*100)+'%';m.ring.style.height='auto';
+}
+function maskSend(body){
+  const m=maskEd;if(!m)return;
+  m.chain=m.chain.then(async()=>{
+    try{
+      const res=await (await api(`/api/mask/${m.p.id}/${m.b.id}`,{method:'POST',body:JSON.stringify(body)})).json();
+      m.p.stale=true;
+      if(maskEd===m)paintMaskOverlay(res);
+    }catch(err){toast('Mask edit failed: '+err.message);if(maskEd===m)api(`/api/mask/${m.p.id}/${m.b.id}`).then(r=>r.json()).then(paintMaskOverlay).catch(()=>{})}
+  });
+}
+function attachMaskPointer(m){
+  const pt=e=>{
+    const r=m.cv.getBoundingClientRect();
+    return [Math.round((e.clientX-r.left)/r.width*m.p.w),Math.round((e.clientY-r.top)/r.height*m.p.h)];
+  };
+  const dot=(x,y)=>{
+    m.ctx.save();
+    m.ctx.globalCompositeOperation=m.stroke.mode==='erase'?'destination-out':'source-over';
+    m.ctx.fillStyle='rgba(255,40,60,.6)';
+    m.ctx.beginPath();m.ctx.arc(x,y,m.stroke.radius,0,6.2832);m.ctx.fill();m.ctx.restore();
+  };
+  const seg=(a,b)=>{ // fill the gap between two pointer samples with round dabs
+    const d=Math.hypot(b[0]-a[0],b[1]-a[1]),step=Math.max(1,m.stroke.radius/2);
+    for(let t=step;t<d;t+=step)dot(a[0]+(b[0]-a[0])*t/d,a[1]+(b[1]-a[1])*t/d);
+    dot(b[0],b[1]);
+  };
+  m.cv.addEventListener('pointerdown',e=>{
+    if(e.button!==0)return;
+    e.preventDefault();
+    try{m.cv.setPointerCapture(e.pointerId)}catch(_){}
+    const q=pt(e);
+    m.stroke={mode:m.brush,radius:m.r,points:[q]};dot(q[0],q[1]);
+  });
+  m.cv.addEventListener('pointermove',e=>{
+    const r=m.cv.getBoundingClientRect();
+    m.ring.style.display='block';
+    m.ring.style.left=(e.clientX-r.left)/r.width*100+'%';m.ring.style.top=(e.clientY-r.top)/r.height*100+'%';
+    if(!m.stroke)return;
+    const q=pt(e),last=m.stroke.points[m.stroke.points.length-1];
+    if(Math.hypot(q[0]-last[0],q[1]-last[1])<Math.max(1,m.stroke.radius/4))return;
+    m.stroke.points.push(q);seg(last,q);
+  });
+  const end=e=>{
+    if(!m.stroke)return;
+    const s=m.stroke;m.stroke=null;
+    maskSend({op:'stroke',mode:s.mode,radius:s.radius,points:s.points});
+  };
+  m.cv.addEventListener('pointerup',end);
+  m.cv.addEventListener('pointercancel',end);
+  m.cv.addEventListener('pointerleave',()=>{if(!m.stroke)m.ring.style.display='none'});
+}
+function closeMaskEditor(){
+  const m=maskEd;if(!m)return;
+  maskEd=null;
+  m.cv.remove();m.ring.remove();
+  $('slot-'+m.i)?.classList.remove('masking');
+  $('maskBar').classList.remove('on');
+  m.chain.then(()=>{
+    if(m.p.stale&&pages[cur]===m.p)queue(0);   // re-render once, with the new mask
+    if(pages[cur]===m.p)drawBlocks();
+  });
+}
+$('maskAdd').onclick=()=>setMaskBrush('add');
+$('maskErase').onclick=()=>setMaskBrush('erase');
+$('maskSize').oninput=updateMaskRing;
+$('maskUndo').onclick=()=>maskSend({op:'undo'});
+$('maskReset').onclick=()=>maskSend({op:'reset'});
+$('maskDone').onclick=closeMaskEditor;

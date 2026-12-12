@@ -14,6 +14,8 @@ erases it and redraws it in any font you choose, with a live preview.
 - Translate a page or a whole chapter while retypesetting (Gemini, or any OpenAI-compatible endpoint such as Ollama/LM Studio) — see **Translate Page / All** and Settings → Translate
 - Sound effects are recognised and redrawn with their own style (impact, motion, soft, …)
 - Copy a page's text with one click (**Copy page text**), compare flat-fill vs neural cleaning bubble by bubble, and press **?** for keyboard shortcuts
+- **Mask brush**: if the cleaner missed a bit of lettering (or ate artwork), press **Mask** on a bubble card, **Paint** over what should be erased or **Erase** what should be kept. Undo/Reset return to the automatic mask exactly. Split (page-seam) bubbles and hand-drawn boxes are not brushable, and a forced Re-scan discards brush strokes.
+- **Stop** really stops translation: it wakes any retry wait and discards the answer that was in flight
 - Runs locally on your computer; nothing is sent anywhere unless you enable an optional cloud translation provider or download an optional model
 
 ## Download
