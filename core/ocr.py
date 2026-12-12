@@ -32,8 +32,26 @@ _GPU_PROVIDERS = (
 )
 
 
+_ort_dlls_preloaded = False
+
+
+def _preload_ort_dlls():
+    global _ort_dlls_preloaded
+    if _ort_dlls_preloaded:
+        return
+    _ort_dlls_preloaded = True
+    try:
+        import onnxruntime as ort
+        fn = getattr(ort, "preload_dlls", None)
+        if callable(fn):
+            fn()
+    except Exception:
+        pass
+
+
 def _ort_available_providers():
     try:
+        _preload_ort_dlls()
         import onnxruntime as ort
         return list(ort.get_available_providers())
     except Exception:
@@ -1203,12 +1221,13 @@ def analyze_block(img, blk):
         ring = roi.reshape(-1, 3)
     bg = np.median(ring, axis=0)
     d_ring = np.abs(ring.astype(np.int16) - bg).max(axis=1)
-    # Require both tight uniformity (<16) and low 95th-percentile spread (<24) so
-    # smooth radial gradient bubbles are cleaned with neural inpainting instead of flat-fill blotches.
+    ring_span = float((np.percentile(ring, 95, axis=0) - np.percentile(ring, 5, axis=0)).max()) if len(ring) >= 40 else 999.0
+    # Require tight uniformity AND low p95-p05 span (<14) so smooth gradient bubbles
+    # are cleaned with neural inpainting instead of flat-fill blotches.
     blk.flat = (
         len(ring) >= 40
         and bool((d_ring < 16).mean() >= flat_thresh)
-        and float(np.percentile(d_ring, 95)) < 24.0
+        and ring_span < 14.0
     )
     bg_rgb = tuple(int(v) for v in bg[::-1])
     blk.bg = bg_rgb

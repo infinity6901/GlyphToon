@@ -236,9 +236,21 @@ def _get_migan_session(device_pref=None):
             return None
 
 
+_inpaint_ort_preloaded = False
+
+
 def _ort_gpu_provider():
+    global _inpaint_ort_preloaded
     try:
         import onnxruntime as ort
+        if not _inpaint_ort_preloaded:
+            _inpaint_ort_preloaded = True
+            fn = getattr(ort, "preload_dlls", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
         for ep in ("CUDAExecutionProvider", "DmlExecutionProvider", "ROCMExecutionProvider", "CoreMLExecutionProvider"):
             if ep in ort.get_available_providers():
                 return ep, ep
