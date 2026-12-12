@@ -155,6 +155,7 @@ def feather_mask(mask, px):
 _lama_sessions = {}
 _migan_sessions = {}
 _lama_session_lock = threading.Lock()
+_inpaint_run_lock = threading.Lock()
 
 
 def clear_lama_sessions():
@@ -198,7 +199,7 @@ def _get_lama_session(device_pref=None):
                 if pref != "cpu" and ep == "DmlExecutionProvider":
                     so.enable_mem_pattern = False
                     so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-                providers = [ep, "CPUExecutionProvider"] if (pref != "cpu" and ep) else ["CPUExecutionProvider"]
+                providers = _ort_providers_for(ep, pref)
                 sess = ort.InferenceSession(model_path, sess_options=so, providers=providers)
                 _lama_sessions[key] = sess
                 return sess
@@ -227,7 +228,7 @@ def _get_migan_session(device_pref=None):
             if pref != "cpu" and ep == "DmlExecutionProvider":
                 so.enable_mem_pattern = False
                 so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-            providers = [ep, "CPUExecutionProvider"] if (pref != "cpu" and ep) else ["CPUExecutionProvider"]
+            providers = _ort_providers_for(ep, pref)
             sess = ort.InferenceSession(model_path, sess_options=so, providers=providers)
             _migan_sessions[key] = sess
             return sess
@@ -237,6 +238,21 @@ def _get_migan_session(device_pref=None):
 
 
 _inpaint_ort_preloaded = False
+
+
+def _ort_providers_for(ep, pref):
+    if pref == "cpu" or not ep:
+        return ["CPUExecutionProvider"]
+    if ep == "CUDAExecutionProvider":
+        return [
+            ("CUDAExecutionProvider", {
+                "arena_extend_strategy": "kSameAsRequested",
+                "cudnn_conv_algo_search": "HEURISTIC",
+                "do_copy_in_default_stream": "1",
+            }),
+            "CPUExecutionProvider",
+        ]
+    return [ep, "CPUExecutionProvider"]
 
 
 def _ort_gpu_provider():
@@ -312,13 +328,15 @@ def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
             logger.warning("LaMa model inputs (%s) did not match the expected image/mask pair",
                            [i.name for i in sess.get_inputs()])
             return None
-        out = sess.run(None, feed)[0]
+        with _inpaint_run_lock:
+            out = sess.run(None, feed)[0]
     except Exception as exc:
         # If DirectML/GPU failed on LaMa (e.g. DFT ops), retry once on CPU before giving up
         try:
             cpu_sess = _get_lama_session(device_pref="cpu")
             if cpu_sess is not None and cpu_sess is not sess:
-                out = cpu_sess.run(None, feed)[0]
+                with _inpaint_run_lock:
+                    out = cpu_sess.run(None, feed)[0]
             else:
                 raise exc
         except Exception as exc2:
@@ -382,7 +400,8 @@ def _migan_inpaint(image_bgr, mask_uint8, strength=1.0):
                 feed = {inps[0].name: img_input, inps[1].name: msk_input}
             else:
                 return None
-        out = sess.run(None, feed)[0]
+        with _inpaint_run_lock:
+            out = sess.run(None, feed)[0]
     except Exception as exc:
         logger.warning("MI-GAN inpainting failed (%s: %s); falling back to OpenCV cleaning",
                        type(exc).__name__, exc)
@@ -497,7 +516,10 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
             return out_rgb, mask_d, engine_used
 
     if use_neural:
-        if engine == "migan_onnx":
+        prefer_migan = (engine == "migan_onnx") or (
+            engine == "auto_hybrid" and _get_migan_session() is not None
+        )
+        if prefer_migan:
             result_rgb = _migan_inpaint(crop, mask_d, strength=strength)
             engine_used = "migan_onnx"
             if result_rgb is None:
