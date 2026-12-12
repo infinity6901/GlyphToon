@@ -68,7 +68,12 @@ def _make_ort_session(model_path, device_pref="auto"):
     ep, _ = _ort_gpu_provider()
     if device_pref != "cpu" and ep:
         try:
-            return ort.InferenceSession(model_path, providers=[ep, "CPUExecutionProvider"])
+            so = ort.SessionOptions()
+            if ep == "DmlExecutionProvider":
+                # DirectML requires mem_pattern disabled and sequential execution to avoid native crashes
+                so.enable_mem_pattern = False
+                so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            return ort.InferenceSession(model_path, sess_options=so, providers=[ep, "CPUExecutionProvider"])
         except Exception:
             pass
     return ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
@@ -86,8 +91,10 @@ def get_ocr(recognizer="rapidocr_v4", device_pref=None):
         kw = {}
         if use_cuda:
             kw.update(det_use_cuda=True, cls_use_cuda=True, rec_use_cuda=True)
-        elif use_dml:
-            kw.update(det_use_dml=True, cls_use_dml=True, rec_use_dml=True)
+        else:
+            # DirectML crashes natively inside rapidocr_onnxruntime on dynamic-width OCR crops;
+            # explicitly disable DML for RapidOCR sessions (CTD / inpaint still use DirectML safely).
+            kw.update(det_use_dml=False, cls_use_dml=False, rec_use_dml=False)
 
         if recognizer in ("ppocr_v5_en", "ppocr_v5_ko"):
             if not is_model_ready(recognizer):
