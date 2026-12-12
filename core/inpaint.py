@@ -398,6 +398,8 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
     clean_mode = clean_mode or cfg.get("inpaint_clean_mode", "auto")
 
     dilate = int(cfg.get("inpaint_mask_dilate", 5))
+    if getattr(block, "sfx_cat", "dialogue") not in (None, "", "dialogue"):
+        dilate = max(dilate + 8, 13)
     feather = int(cfg.get("inpaint_feather", 3))
     pad = int(cfg.get("inpaint_crop_pad", 64))
     size = int(cfg.get("inpaint_size", 512))

@@ -1188,9 +1188,9 @@ def analyze_block(img, blk):
     tm = np.zeros((rh, rw), np.uint8)
     for l in blk.lines:
         a, b, c, d = l.box
-        cv2.rectangle(tm, (a - X0 - 3, b - Y0 - 3), (c - X0 + 3, d - Y0 + 3), 255, -1)
+        cv2.rectangle(tm, (a - X0 - 6, b - Y0 - 6), (c - X0 + 6, d - Y0 + 6), 255, -1)
     if not blk.lines:
-        cv2.rectangle(tm, (x0 - X0 - 3, y0 - Y0 - 3), (x1 - X0 + 3, y1 - Y0 + 3), 255, -1)
+        cv2.rectangle(tm, (x0 - X0 - 6, y0 - Y0 - 6), (x1 - X0 + 6, y1 - Y0 + 6), 255, -1)
 
     # Sample a tight ring right around the text (avoids spilling past spiky bubble borders)
     ring_pad = max(5, min(12, int(0.25 * lh)))

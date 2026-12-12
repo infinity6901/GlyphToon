@@ -67,7 +67,7 @@ _KO_SFX = {
     "휘익": "motion", "휘이익": "motion", "스윽": "motion", "스으윽": "motion", "쓱": "motion", "휙": "motion", "화아악": "motion",
     "슈욱": "motion", "슝": "motion", "후욱": "motion", "화악": "motion",
     "펄럭": "motion", "팔랑": "motion", "사락": "motion", "사사삭": "motion",
-    "타닥": "motion", "타다닥": "motion", "저벅": "motion", "뚜벅": "motion",
+    "타닥": "motion", "타다닥": "motion", "저벅": "motion", "저벽": "motion", "뚜벅": "motion",
     "터벅": "motion", "성큼": "motion", "폴짝": "motion", "후다닥": "motion",
     "스르르": "motion", "드르륵": "motion", "달칵": "motion", "척": "motion",
     # soft
@@ -86,7 +86,7 @@ _KO_SFX = {
     "철컥": "mech", "달그락": "mech", "똑똑": "mech", "끼익": "mech",
     "삐그덕": "mech", "째깍": "mech", "달랑": "mech", "딸랑": "mech",
     # horror
-    "스르륵": "horror", "섬뜩": "horror", "오싹": "horror", "싸늘": "horror",
+    "스르륵": "horror", "섬뜩": "horror", "오싹": "horror", "싸늘": "horror", "덜": "horror", "덜덜": "horror",
     "으르렁": "horror", "뚝뚝": "horror", "질척": "horror", "스산": "horror",
     "우두둑": "horror", "끼이이익": "horror", "서늘": "horror", "소름": "horror",
     "스으으": "horror", "그르릉": "horror",
@@ -210,7 +210,7 @@ def _ring_width(ring):
 
 
 def tilt_from_mask(mask):
-    """Rotation angle from minAreaRect, snapped to 0 within +/-4 degrees."""
+    """Rotation angle from minAreaRect, normalized for OpenCV 4.5+ and clamped to +/-35 deg."""
     m = _stroke_mask(mask).astype(np.uint8)
     contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
@@ -218,12 +218,17 @@ def tilt_from_mask(mask):
     c = max(contours, key=cv2.contourArea)
     try:
         rect = cv2.minAreaRect(c)
-        ang = float(rect[-1]) % 180.0
-        if ang > 90.0:
+        (rw, rh), ang = rect[1], float(rect[-1])
+        if rw < rh:
+            ang -= 90.0
+        while ang > 90.0:
             ang -= 180.0
+        while ang <= -90.0:
+            ang += 180.0
     except Exception:
         return 0
-    if abs(ang) <= 4:
+    # Snap tiny tilts (<4 deg) and near-vertical/sideways boxes (>35 deg) to 0 so English SFX stays readable
+    if abs(ang) <= 4 or abs(ang) > 35:
         return 0
     return int(round(ang))
 
