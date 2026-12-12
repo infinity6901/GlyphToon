@@ -337,7 +337,7 @@
       <div class="subbox">
         <label>Bubble cleaning <span id="cleanBadge" class="badge"></span></label>
         <div class="field-row">
-          <select id="sCleanMode">
+          <select id="sCleanMode" onchange="refreshSettingsUI()">
             <option value="auto">Auto (flat fill for solid bubbles, neural for artwork)</option>
             <option value="flat">Flat fill only — fast, best for solid-colour bubbles</option>
             <option value="neural">Neural inpainting — best over artwork and gradients</option>
@@ -350,12 +350,12 @@
       <div class="field">
         <label>Cleaning engine <span id="engineBadge" class="badge"></span></label>
         <div class="field-row">
-          <select id="sCleanEngine">
+          <select id="sCleanEngine" onchange="refreshSettingsUI()">
             <option value="auto_hybrid">Auto hybrid — LaMa when available, else OpenCV</option>
             <option value="opencv">OpenCV only — flat fill, no download needed</option>
             <option value="lama_onnx">LaMa ONNX neural — requires the LaMa model download</option>
           </select>
-          <button id="btnDlLama" onclick="dlModel('lama')" style="display:none">Download</button>
+          <button id="btnDlLama" onclick="dlModel('lama_onnx')" style="display:none">Download</button>
         </div>
         <small id="engineHint"></small>
       </div>

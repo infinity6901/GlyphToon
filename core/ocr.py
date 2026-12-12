@@ -150,8 +150,10 @@ def _get_manga_ocr(device_pref=None):
         return _ocr_cache[key]
 
 
-def _ctd_detect_boxes(crop):
+def _ctd_detect_boxes(crop, cfg=None):
     """Run Comic-Text-Detector ONNX on a crop and return [(x0, y0, x1, y1), ...] text line boxes."""
+    cfg = cfg or load_app_settings()
+    conf_thresh = float(cfg.get("det_conf_thresh", 0.25))
     sess = _get_ctd_session()
     H, W = crop.shape[:2]
     S = 1024
@@ -164,7 +166,7 @@ def _ctd_detect_boxes(crop):
     inp_name = sess.get_inputs()[0].name
     _, _, det = sess.run(None, {inp_name: inp})
     prob = det[0, 0, :nh, :nw]
-    mask = (prob > 0.25).astype(np.uint8) * 255
+    mask = (prob > conf_thresh).astype(np.uint8) * 255
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     boxes = []
     for cnt in contours:
@@ -338,7 +340,7 @@ def detect_lines(img, cfg=None):
     def run(crop, yoff, lo, hi):
         ch, cw = crop.shape[:2]
         if det_mode == "ctd":
-            for bx0, by0, bx1, by1 in _ctd_detect_boxes(crop):
+            for bx0, by0, bx1, by1 in _ctd_detect_boxes(crop, cfg):
                 sub = crop[by0:by1, bx0:bx1]
                 if sub.size == 0:
                     continue
@@ -862,8 +864,8 @@ def _autocorrect_word(core):
                     edits.add(a + ch + b[1:])
             if len(b) > 1:
                 edits.add(a + b[1] + b[0] + b[2:])
-        for ch in _AUTOCORRECT_ALPHABET:
-            edits.add(a + ch + b)
+            for ch in _AUTOCORRECT_ALPHABET:
+                edits.add(a + ch + b)
         e_cands = [(_wordcost[w], w) for w in edits if w in _wordcost and _wordcost[w] < max_cost]
         if e_cands:
             e_cands.sort(key=lambda x: x[0])

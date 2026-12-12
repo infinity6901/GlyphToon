@@ -7,6 +7,7 @@ _is_local_request(mutating=True).
 """
 import json
 import os
+import random
 import threading
 import time
 import urllib.request
@@ -191,10 +192,11 @@ def _chat_completions(base_url, model, messages, api_key, timeout=120, response_
 
 
 def _gemini_translate(model, api_key, prompt, timeout=120):
-    """Call Gemini generateContent with JSON response mime type."""
+    """Call Gemini generateContent with systemInstruction and JSON response mime type."""
     base = "https://generativelanguage.googleapis.com/v1beta"
-    url = f"{base}/models/{model}:generateContent?key={api_key}"
+    url = f"{base}/models/{model}:generateContent"
     payload = {
+        "systemInstruction": {"parts": [{"text": _SYSTEM_INSTRUCTION}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
             "responseMimeType": "application/json",
@@ -218,7 +220,7 @@ def _gemini_translate(model, api_key, prompt, timeout=120):
             },
         },
     }
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -228,13 +230,12 @@ def _gemini_translate(model, api_key, prompt, timeout=120):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = resp.read().decode("utf-8")
     data = json.loads(body)
-    # Gemini returns candidates[0].content.parts[0].text as a JSON string
     parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-    text = ""
-    for p in parts:
-        if "text" in p:
-            text += p["text"]
-    return json.loads(text)
+    text = "".join(p["text"] for p in parts if "text" in p)
+    parsed = json.loads(text)
+    if isinstance(parsed, dict) and "usageMetadata" in data:
+        parsed["usageMetadata"] = data["usageMetadata"]
+    return parsed
 
 
 def _parse_model_reply(raw_text):
@@ -319,9 +320,10 @@ def _translate_once(provider, base_url, model, api_key, prompt, timeout=120):
 
 def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120):
     """Translate with pacing + retry on 429/503. Fail-fast on 401/403/quota."""
-    rpm = None
+    rpm = 10
     try:
-        rpm = int((load_app_settings().get("translate_rpm_limit") or 10))
+        raw_rpm = load_app_settings().get("translate_rpm_limit", 10)
+        rpm = 10 if raw_rpm is None else int(raw_rpm)
     except Exception:
         rpm = 10
     last_error = None
@@ -336,9 +338,12 @@ def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120
                 body = e.read().decode("utf-8", errors="replace")
             except Exception:
                 pass
+            low = body.lower()
             if code in (401, 403):
                 raise RuntimeError(f"Authentication failed ({code}). Check your API key and provider.")
-            if "quota" in body.lower() or "rate" in body.lower() or code == 429:
+            if "exceeded your current quota" in low or "billing" in low:
+                raise RuntimeError(f"API quota exhausted ({code}): {body[:200]}")
+            if "quota" in low or "rate" in low or code == 429:
                 if attempt >= 3:
                     raise RuntimeError(f"Translation rate-limited after {attempt + 1} attempts: {body[:200]}")
                 retry_after = None
@@ -349,16 +354,14 @@ def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120
                 except Exception:
                     retry_after = None
                 wait = retry_after if retry_after else _BACKOFF_SECONDS[min(attempt, 2)]
-                # jitter
-                wait = wait * (0.8 + 0.4 * (attempt % 3))
-                time.sleep(wait)
+                time.sleep(wait * random.uniform(0.8, 1.2))
                 last_error = RuntimeError(f"Rate limited ({code}): {body[:200]}")
                 continue
             if code == 503:
                 if attempt >= 3:
                     raise RuntimeError(f"Provider unavailable after {attempt + 1} attempts: {body[:200]}")
                 wait = _BACKOFF_SECONDS[min(attempt, 2)]
-                time.sleep(wait * (0.8 + 0.4 * (attempt % 3)))
+                time.sleep(wait * random.uniform(0.8, 1.2))
                 last_error = RuntimeError(f"Provider unavailable (503): {body[:200]}")
                 continue
             raise RuntimeError(f"Translation request failed ({code}): {body[:200]}")
@@ -367,7 +370,7 @@ def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120
             if attempt >= 3:
                 break
             wait = _BACKOFF_SECONDS[min(attempt, 2)]
-            time.sleep(wait * (0.8 + 0.4 * (attempt % 3)))
+            time.sleep(wait * random.uniform(0.8, 1.2))
     raise last_error or RuntimeError("Translation failed")
 
 
@@ -405,14 +408,14 @@ def test_connection(provider, base_url, model, api_key, timeout=30):
     try:
         if provider == "gemini":
             # Minimal call: ask for a single token JSON
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": 'Reply with JSON: {"ok":true}'}] }],
                 "generationConfig": {"responseMimeType": "application/json"},
             }
             req = urllib.request.Request(
                 url, data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"}, method="POST",
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST",
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 resp.read()

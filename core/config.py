@@ -158,12 +158,22 @@ MODEL_SPECS = {
     },
     "lama_onnx": {
         "label": "LaMa ONNX neural inpainter",
-        "size_hint": "~207 MB",
+        "size_hint": "~208 MB",
         "files": {
-            "lama.onnx": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama.onnx",
+            "lama_fp32.onnx": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
         },
         "sha256": {
-            "lama.onnx": "351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1",
+            "lama_fp32.onnx": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+        },
+    },
+    "migan_onnx": {
+        "label": "MI-GAN ONNX fast inpainter",
+        "size_hint": "~28 MB",
+        "files": {
+            "migan_pipeline_v2.onnx": "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
+        },
+        "sha256": {
+            "migan_pipeline_v2.onnx": "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b",
         },
     }
 }
@@ -195,9 +205,15 @@ def load_app_settings():
 def _public_settings(cfg):
     """Return settings safe for the browser (never echo raw keys)."""
     out = dict(cfg)
+    tr_provider = (out.get("translate_provider") or "gemini").lower()
     for key in ("vlm_api_key", "translate_api_key"):
         saved_key = (out.get(key) or "").strip()
-        env_var = "GLYPHT_VLM_API_KEY" if key == "vlm_api_key" else ("GLYPHT_TRANSLATE_API_KEY" if key == "translate_api_key" else "GEMINI_API_KEY")
+        if key == "vlm_api_key":
+            env_var = "GLYPHT_VLM_API_KEY"
+        elif tr_provider == "gemini":
+            env_var = "GEMINI_API_KEY"
+        else:
+            env_var = "GLYPHT_TRANSLATE_API_KEY"
         env_key = (os.environ.get(env_var) or "").strip()
         out[key] = ""
         out[key + "_set"] = bool(saved_key)
@@ -236,11 +252,44 @@ def save_app_settings(updates):
                 if val:
                     cur[k] = val
                 continue
-            if k in ("ocr_word_refine", "ocr_clean_text", "ocr_autocorrect", "stitch_seams"):
-                cur[k] = bool(v)
-            elif k == "ocr_min_score":
+            if k in ("ocr_word_refine", "ocr_clean_text", "ocr_autocorrect", "stitch_seams", "det_include_sfx"):
+                if isinstance(v, str):
+                    cur[k] = v.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    cur[k] = bool(v)
+            elif k in ("ocr_min_score", "det_conf_thresh", "det_mask_thresh"):
                 try:
-                    cur[k] = max(0.1, min(0.95, float(v)))
+                    cur[k] = max(0.05, min(0.95, float(v)))
+                except Exception:
+                    pass
+            elif k == "inpaint_strength":
+                try:
+                    cur[k] = max(0.0, min(1.0, float(v)))
+                except Exception:
+                    pass
+            elif k == "inpaint_flat_thresh":
+                try:
+                    cur[k] = max(0.1, min(1.0, float(v)))
+                except Exception:
+                    pass
+            elif k == "inpaint_mask_dilate":
+                try:
+                    cur[k] = max(0, min(32, int(v)))
+                except Exception:
+                    pass
+            elif k == "inpaint_feather":
+                try:
+                    cur[k] = max(0, min(32, int(v)))
+                except Exception:
+                    pass
+            elif k == "inpaint_crop_pad":
+                try:
+                    cur[k] = max(0, min(256, int(v)))
+                except Exception:
+                    pass
+            elif k == "inpaint_size":
+                try:
+                    cur[k] = max(128, min(1024, int(v)))
                 except Exception:
                     pass
             elif k == "translate_context_lines":

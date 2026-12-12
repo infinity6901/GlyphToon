@@ -18,7 +18,7 @@ const MOON='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="
 const SUN='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
 
 function toast(t,ms=3500){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',ms)}
-function status(t,busy=false){$('status').innerHTML=t?(busy?'<span class="spin"></span>':'')+t:''}
+function status(t,busy=false){const e=$('status');if(!t){e.textContent='';return}e.innerHTML=busy?'<span class="spin"></span>':'';e.appendChild(document.createTextNode(t))}
 function setProgress(pct){const w=$('prog'),f=$('progFill');if(!w)return;if(pct==null){w.style.display='none';w.classList.remove('indet');f.style.width='0'}else{w.style.display='block';w.classList.remove('indet');f.style.marginLeft='0';f.style.width=Math.max(0,Math.min(100,pct))+'%'}}
 function setProgressIndet(on){const w=$('prog');if(!w)return;w.style.display=on?'block':'none';w.classList.toggle('indet',!!on)}
 async function api(path,opt){const r=await fetch(path,opt);if(!r.ok){let m='Request failed';try{m=(await r.json()).error||m}catch(e){}throw new Error(m)}return r}
@@ -101,7 +101,7 @@ async function applyFontPreview(f){
   if(await ensureFontFace(f))sample.style.fontFamily=`glyph${f.id}, sans-serif`;
 }
 async function loadFonts(selectId,refresh=false){
-  fonts=await (await api('/api/fonts'+(refresh?'?refresh=1':'')).json());
+  fonts=await (await api('/api/fonts'+(refresh?'?refresh=1':''))).json();
   if(selectId!=null)fontId=selectId;
   else if(fontId==null&&fonts.length){
     const saved=loadPrefs().fontKey;
@@ -222,7 +222,7 @@ function rebuildStack(){
     slot.id='slot-'+i;
     slot.dataset.idx=String(i);
     slot.style.aspectRatio=`${p.w} / ${p.h}`;
-    slot.innerHTML=`<span class="pg-badge">${i+1} · ${p.name.split('/').pop()}</span><img class="slot-img" id="pimg-${i}" decoding="async" draggable="false" alt="Comic page"><img class="slot-top" id="ptop-${i}" decoding="async" draggable="false" alt=""><div class="cmp-handle" id="phandle-${i}"></div>`;
+    slot.innerHTML=`<span class="pg-badge">${i+1} · ${escapeHtml(p.name.split('/').pop())}</span><img class="slot-img" id="pimg-${i}" decoding="async" draggable="false" alt="Comic page"><img class="slot-top" id="ptop-${i}" decoding="async" draggable="false" alt=""><div class="cmp-handle" id="phandle-${i}"></div>`;
     const im=slot.querySelector('.slot-img');
     im.onerror=()=>{if(im.dataset.retried)return;im.dataset.retried='1';setTimeout(()=>{const s=im.getAttribute('src');if(s){im.removeAttribute('src');im.src=s}},250)};
     slot.onclick=e=>{
@@ -670,7 +670,7 @@ function drawBlocks(){
       if(b.seam)tags.push('<span class="tag seam">split bubble</span>');
       if(!b.flat)tags.push('<span class="tag">over artwork</span>');
     }
-    if(b.sfx_cat&&b.sfx_cat!=='dialogue')tags.push('<span class="tag" title="Sound effect, redrawn with its own style">SFX · '+b.sfx_cat+'</span>');
+    if(b.sfx_cat&&b.sfx_cat!=='dialogue')tags.push('<span class="tag" title="Sound effect, redrawn with its own style">SFX · '+escapeHtml(b.sfx_cat)+'</span>');
     if(b.enabled&&!(b.text||'').trim())tags.push('<span class="tag bad">empty — will erase the bubble</span>');
     if(b.overflow)tags.push('<span class="tag bad" title="This text is squeezed too small / too tall for its bubble at the current size. Shorten it or reduce Size.">may overflow</span>');
     // Translation tag
@@ -1188,8 +1188,8 @@ function trSettings(){
     target_lang:$('sTrTgt').value,
     style:$('sTrStyle').value,
     glossary:$('sTrGlossary').value,
-    context_lines:+$('sTrCtx').value||6,
-    rpm_limit:+$('sTrRpm').value||10,
+    context_lines:$('sTrCtx').value===''?6:+$('sTrCtx').value,
+    rpm_limit:$('sTrRpm').value===''?10:+$('sTrRpm').value,
   };
 }
 async function trLoadSettings(){
@@ -1206,8 +1206,8 @@ async function trLoadSettings(){
     $('sTrTgt').value=s.translate_target_lang||'en';
     $('sTrStyle').value=s.translate_style||'all_caps_comic';
     $('sTrGlossary').value=s.translate_glossary||'';
-    $('sTrCtx').value=s.translate_context_lines||6;
-    $('sTrRpm').value=s.translate_rpm_limit||10;
+    $('sTrCtx').value=s.translate_context_lines!=null?s.translate_context_lines:6;
+    $('sTrRpm').value=s.translate_rpm_limit!=null?s.translate_rpm_limit:10;
     updateTrProviderUI();
   }catch(e){}
 }
@@ -1259,13 +1259,27 @@ async function translateSingle(p,i){
   const glossaryText=glossaryParts.join('\n');
   try{
     status(`Translating ${p.name.split('/').pop()}…`,true);
-    const body=JSON.stringify({blocks,prev_context:[],glossary:glossaryText});
+    const prevContext=[];
+    const ctxLimit=Math.max(0,s.context_lines|0);
+    if(ctxLimit>0&&i>0){
+      const prev=pages[i-1];
+      if(prev&&prev.translated&&prev.blocks){
+        for(const pb of prev.blocks){
+          if(pb.enabled&&pb.orig_text&&pb.text&&pb.orig_text!==pb.text){
+            prevContext.push([pb.orig_text,pb.text]);
+          }
+        }
+      }
+    }
+    const body=JSON.stringify({blocks,prev_context:prevContext.slice(-ctxLimit),glossary:glossaryText});
     const r=await (await api('/api/translate/'+p.id,{method:'POST',body}));
     const res=await r.json();
     const trans=res.translations||{};
+    const sfxTags=res.sfx_tags||{};
     let applied=0;
     normalizePage(p);
     (p.blocks||[]).forEach(b=>{
+      if(sfxTags[b.id]!==undefined)b.sfx_cat=sfxTags[b.id];
       if(trans[b.id]!==undefined){
         if(b.orig_text===undefined)b.orig_text=(p.origTextById&&p.origTextById[b.id])||b.text;
         b.text=trans[b.id];b.translated=true;applied++;
@@ -1432,7 +1446,7 @@ async function openSettings(){
   $('sTrShowOrig').checked=loadPrefs().showOrig!==false;
   $('sCleanMode').value=appCfg.inpaint_clean_mode||'auto';
   $('sCleanEngine').value=appCfg.inpaint_engine||'auto_hybrid';
-  $('pathsInfo').innerHTML=`Output: ${appPaths.output||''}<br>Fonts: ${appPaths.fonts||''}<br>Models: ${appPaths.models||''}<br>Settings: ${appPaths.settings||''}`;
+  $('pathsInfo').innerHTML=`Output: ${escapeHtml(appPaths.output||'')}<br>Fonts: ${escapeHtml(appPaths.fonts||'')}<br>Models: ${escapeHtml(appPaths.models||'')}<br>Settings: ${escapeHtml(appPaths.settings||'')}`;
   refreshSettingsUI();
   setSettingsTab('ocr');
   lastFocus=document.activeElement;openModalId='settingsModal';
@@ -1490,8 +1504,8 @@ async function saveSettings(){
     translate_target_lang:$('sTrTgt').value,
     translate_style:$('sTrStyle').value,
     translate_glossary:$('sTrGlossary').value,
-    translate_context_lines:+$('sTrCtx').value||6,
-    translate_rpm_limit:+$('sTrRpm').value||10,
+    translate_context_lines:$('sTrCtx').value===''?6:+$('sTrCtx').value,
+    translate_rpm_limit:$('sTrRpm').value===''?10:+$('sTrRpm').value,
   };
   try{
     const r=await (await api('/api/settings',{method:'POST',body:JSON.stringify(body)})).json();

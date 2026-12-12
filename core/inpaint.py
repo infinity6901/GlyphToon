@@ -37,12 +37,23 @@ logger = logging.getLogger(__name__)
 if "lama_onnx" not in MODEL_SPECS:
     MODEL_SPECS["lama_onnx"] = {
         "label": "LaMa ONNX neural inpainter",
-        "size_hint": "~207 MB",
+        "size_hint": "~208 MB",
         "files": {
-            "lama.onnx": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama.onnx",
+            "lama_fp32.onnx": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
         },
         "sha256": {
-            "lama.onnx": "351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1",
+            "lama_fp32.onnx": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+        },
+    }
+if "migan_onnx" not in MODEL_SPECS:
+    MODEL_SPECS["migan_onnx"] = {
+        "label": "MI-GAN ONNX fast inpainter",
+        "size_hint": "~28 MB",
+        "files": {
+            "migan_pipeline_v2.onnx": "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
+        },
+        "sha256": {
+            "migan_pipeline_v2.onnx": "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b",
         },
     }
 
@@ -141,39 +152,81 @@ def feather_mask(mask, px):
 # LaMa ONNX session
 # ----------------------------------------------------------------------------
 
-_lama_session = None
+_lama_sessions = {}
+_migan_sessions = {}
 _lama_session_lock = threading.Lock()
 
 
-def _get_lama_session(device_pref="auto"):
-    """Create (cached) ONNX session for the LaMa model.
+def clear_lama_sessions():
+    with _lama_session_lock:
+        _lama_sessions.clear()
+        _migan_sessions.clear()
 
-    The LaMa ONNX export contains a DFT (Fast Fourier Convolution) operator
-    whose shape inference fails under ONNX Runtime's default graph optimizations,
-    so we disable graph optimizations. The model still runs correctly — only
-    operator fusion / graph rewrites are skipped, which is fine for local use.
-    """
-    global _lama_session, _lama_last_error
+
+def _find_lama_model_path():
+    for fn in ("lama_fp32.onnx", "lama.onnx"):
+        p = model_file_path("lama_onnx", fn)
+        if os.path.isfile(p) and os.path.getsize(p) > 0:
+            return p
+    return None
+
+
+def _get_lama_session(device_pref=None):
+    """Create (cached) ONNX session for LaMa (prefers lama_fp32.onnx, falls back to lama.onnx)."""
+    global _lama_last_error
     from .config import load_app_settings
     cfg = load_app_settings()
     pref = (device_pref or cfg.get("ocr_device") or "auto").lower()
-    model_path = model_file_path("lama_onnx", "lama.onnx")
-    if not os.path.isfile(model_path):
+    candidates = [
+        model_file_path("lama_onnx", fn)
+        for fn in ("lama_fp32.onnx", "lama.onnx")
+        if os.path.isfile(model_file_path("lama_onnx", fn)) and os.path.getsize(model_file_path("lama_onnx", fn)) > 0
+    ]
+    if not candidates:
         return None
     with _lama_session_lock:
-        if _lama_session is None:
+        for model_path in candidates:
+            key = (model_path, pref)
+            if key in _lama_sessions:
+                return _lama_sessions[key]
             try:
                 import onnxruntime as ort
                 so = ort.SessionOptions()
-                so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+                if os.path.basename(model_path) == "lama.onnx":
+                    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
                 ep, _ = _ort_gpu_provider()
                 providers = [ep, "CPUExecutionProvider"] if (pref != "cpu" and ep) else ["CPUExecutionProvider"]
-                _lama_session = ort.InferenceSession(model_path, sess_options=so, providers=providers)
-            except Exception as exc:  # missing onnxruntime, corrupt model, no GPU provider...
+                sess = ort.InferenceSession(model_path, sess_options=so, providers=providers)
+                _lama_sessions[key] = sess
+                return sess
+            except Exception as exc:
                 _lama_last_error = f"{type(exc).__name__}: {exc}"
-                logger.warning("LaMa model could not be loaded (%s); falling back to OpenCV cleaning", _lama_last_error)
-                return None
-        return _lama_session
+                logger.warning("LaMa model %s could not be loaded (%s)", os.path.basename(model_path), _lama_last_error)
+        return None
+
+
+def _get_migan_session(device_pref=None):
+    """Create (cached) ONNX session for MI-GAN (migan_pipeline_v2.onnx)."""
+    from .config import load_app_settings
+    cfg = load_app_settings()
+    pref = (device_pref or cfg.get("ocr_device") or "auto").lower()
+    model_path = model_file_path("migan_onnx", "migan_pipeline_v2.onnx")
+    if not os.path.isfile(model_path) or os.path.getsize(model_path) == 0:
+        return None
+    key = (model_path, pref)
+    with _lama_session_lock:
+        if key in _migan_sessions:
+            return _migan_sessions[key]
+        try:
+            import onnxruntime as ort
+            ep, _ = _ort_gpu_provider()
+            providers = [ep, "CPUExecutionProvider"] if (pref != "cpu" and ep) else ["CPUExecutionProvider"]
+            sess = ort.InferenceSession(model_path, providers=providers)
+            _migan_sessions[key] = sess
+            return sess
+        except Exception as exc:
+            logger.warning("MI-GAN model could not be loaded (%s: %s)", type(exc).__name__, exc)
+            return None
 
 
 def _ort_gpu_provider():
@@ -217,11 +270,12 @@ def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
     img_resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
     msk_resized = cv2.resize(msk, (new_w, new_h), interpolation=cv2.INTER_NEAREST)
 
-    canvas = np.zeros((size, size, 3), np.float32)
-    mask_canvas = np.zeros((size, size), np.float32)
     y0 = (size - new_h) // 2
     x0 = (size - new_w) // 2
-    canvas[y0:y0 + new_h, x0:x0 + new_w] = img_resized
+    top_pad, bot_pad = y0, size - new_h - y0
+    left_pad, right_pad = x0, size - new_w - x0
+    canvas = cv2.copyMakeBorder(img_resized, top_pad, bot_pad, left_pad, right_pad, cv2.BORDER_REFLECT_101)
+    mask_canvas = np.zeros((size, size), np.float32)
     mask_canvas[y0:y0 + new_h, x0:x0 + new_w] = msk_resized
 
     image_input = canvas.transpose(2, 0, 1)[None].astype(np.float32)  # [1, 3, size, size]
@@ -245,7 +299,9 @@ def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
                        type(exc).__name__, exc)
         return None
 
-    result = out[0].transpose(1, 2, 0)  # [size, size, 3] RGB, already 0..255
+    result = out[0].transpose(1, 2, 0)  # [size, size, 3] RGB
+    if float(np.max(result)) <= 1.5 and float(np.min(result)) >= -0.1:
+        result = result * 255.0
     result = np.clip(result, 0.0, 255.0)
     result = result[y0:y0 + new_h, x0:x0 + new_w]
     result = cv2.resize(result, (w, h), interpolation=cv2.INTER_LINEAR)
@@ -258,6 +314,49 @@ def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
         orig_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         result_rgb = (orig_rgb * (1 - alpha[..., None]) + result_rgb * alpha[..., None]).round().astype(np.uint8)
 
+    return result_rgb
+
+
+def _migan_inpaint(image_bgr, mask_uint8, strength=1.0):
+    """Run MI-GAN ONNX (migan_pipeline_v2.onnx) on an (image, mask) pair.
+
+    MI-GAN takes uint8 RGB [1, 3, H, W] and uint8 mask [1, 1, H, W] where
+    0 = area to inpaint (hole) and 255 = keep.
+    """
+    sess = _get_migan_session()
+    if sess is None:
+        return None
+    h, w = image_bgr.shape[:2]
+    if h == 0 or w == 0:
+        return None
+    img_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+    img_input = img_rgb.transpose(2, 0, 1)[None].astype(np.uint8)
+    # Invert mask: MI-GAN expects 0 = inpaint, 255 = keep
+    msk_inv = np.where(mask_uint8 > 0, np.uint8(0), np.uint8(255))
+    msk_input = msk_inv[None, None, ...].astype(np.uint8)
+    try:
+        feed = {}
+        for inp in sess.get_inputs():
+            name = inp.name.lower()
+            if "image" in name:
+                feed[inp.name] = img_input
+            elif "mask" in name:
+                feed[inp.name] = msk_input
+        if len(feed) != len(sess.get_inputs()):
+            inps = sess.get_inputs()
+            if len(inps) >= 2:
+                feed = {inps[0].name: img_input, inps[1].name: msk_input}
+            else:
+                return None
+        out = sess.run(None, feed)[0]
+    except Exception as exc:
+        logger.warning("MI-GAN inpainting failed (%s: %s); falling back to OpenCV cleaning",
+                       type(exc).__name__, exc)
+        return None
+    result_rgb = np.clip(out[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)
+    if strength < 1.0:
+        alpha = (mask_uint8 > 0).astype(np.float32) * strength
+        result_rgb = (img_rgb * (1 - alpha[..., None]) + result_rgb * alpha[..., None]).round().astype(np.uint8)
     return result_rgb
 
 
@@ -280,7 +379,8 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
     """
     cfg = settings or load_app_settings()
     engine = engine or cfg.get("inpaint_engine", "auto_hybrid")
-    clean_mode = clean_mode or block.clean_mode if hasattr(block, "clean_mode") else None
+    if clean_mode is None:
+        clean_mode = getattr(block, "clean_mode", None)
     clean_mode = clean_mode or cfg.get("inpaint_clean_mode", "auto")
 
     dilate = int(cfg.get("inpaint_mask_dilate", 5))
@@ -311,8 +411,8 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
         if engine == "auto_hybrid" and block_flat:
             use_neural = False
 
-    # Force neural off if LaMa isn't available
-    if use_neural and _get_lama_session() is None:
+    # Force neural off if neither LaMa nor MI-GAN is available
+    if use_neural and _get_lama_session() is None and _get_migan_session() is None:
         use_neural = False
 
     # Work on a crop around the bubble
@@ -326,21 +426,27 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
     cx1, cy1 = min(W, x1 + pad), min(H, y1 + pad)
     crop = page_bgr[cy0:cy1, cx0:cx1].copy()
 
-    # Build mask for this block within the crop
+    # Build mask for this block within the crop (intersect ROI with crop)
     mask = np.zeros((cy1 - cy0, cx1 - cx0), np.uint8)
-    if block.mask is not None:
-        mx0, my0 = max(0, rx0 - cx0), max(0, ry0 - cy0)
-        mx1, my1 = min(cx1 - cx0, rx1 - cx0), min(cy1 - cy0, ry1 - cy0)
-        if mx1 > mx0 and my1 > my0 and block.mask.shape[0] > 0 and block.mask.shape[1] > 0:
-            # Resize block.mask to fit the roi region
-            m = cv2.resize(block.mask, (mx1 - mx0, my1 - my0), interpolation=cv2.INTER_NEAREST)
-            mask[my0:my1, mx0:mx1] = np.maximum(mask[my0:my1, mx0:mx1], m)
+    if block.mask is not None and block.mask.shape[0] > 0 and block.mask.shape[1] > 0:
+        rw, rh = max(1, rx1 - rx0), max(1, ry1 - ry0)
+        bmask = block.mask
+        if bmask.shape[:2] != (rh, rw):
+            bmask = cv2.resize(bmask, (rw, rh), interpolation=cv2.INTER_NEAREST)
+        ix0, iy0 = max(rx0, cx0), max(ry0, cy0)
+        ix1, iy1 = min(rx1, cx1), min(ry1, cy1)
+        if ix1 > ix0 and iy1 > iy0:
+            sub = bmask[iy0 - ry0:iy1 - ry0, ix0 - rx0:ix1 - rx0]
+            mask[iy0 - cy0:iy1 - cy0, ix0 - cx0:ix1 - cx0] = np.maximum(
+                mask[iy0 - cy0:iy1 - cy0, ix0 - cx0:ix1 - cx0], sub
+            )
 
-    # Dilate the mask; the feather amount adds a little more reach so text
-    # outlines/shadows at the mask edge are covered too.
+    # Dilate mask to cover outlines/halos, then compute feathered alpha for compositing
+    # so pixels outside the mask remain untouched.
     mask_d = dilate_mask(mask, dilate)
-    if feather > 0:
-        mask_d = dilate_mask(mask_d, feather)
+    alpha = feather_mask(mask_d, feather)
+    if alpha is None:
+        alpha = (mask_d > 0).astype(np.float32)
 
     cache_key = _cache_key(block.id, crop, mask_d, {
         "engine": engine, "clean_mode": clean_mode, "dilate": dilate,
@@ -356,17 +462,25 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
 
     if use_neural:
         result_rgb = _lama_letterbox_inpaint(crop, mask_d, size=size, strength=strength)
-        engine_used = "lama_onnx" if result_rgb is not None else "opencv"
+        engine_used = "lama_onnx"
+        if result_rgb is None:
+            result_rgb = _migan_inpaint(crop, mask_d, strength=strength)
+            engine_used = "migan_onnx" if result_rgb is not None else "opencv"
         if result_rgb is None:
             result_rgb = _opencv_inpaint_crop(crop, mask_d)
+            engine_used = "opencv"
     else:
         result_rgb = _opencv_inpaint_crop(crop, mask_d)
         engine_used = "opencv"
 
+    # Alpha-composite only inside the feathered mask so unmasked artwork is preserved.
+    orig_crop_rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+    composited = (orig_crop_rgb * (1.0 - alpha[..., None]) + result_rgb * alpha[..., None]).round().astype(np.uint8)
+
     # Cache only the cleaned crop, then composite it back onto the page.
-    _cache_put(cache_key, (result_rgb.copy(), engine_used))
+    _cache_put(cache_key, (composited.copy(), engine_used))
     out_rgb = cv2.cvtColor(page_bgr, cv2.COLOR_BGR2RGB)
-    out_rgb[cy0:cy1, cx0:cx1] = result_rgb
+    out_rgb[cy0:cy1, cx0:cx1] = composited
     return out_rgb, mask_d, engine_used
 
 

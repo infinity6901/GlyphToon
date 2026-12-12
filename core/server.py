@@ -513,6 +513,9 @@ class Handler(BaseHTTPRequestHandler):
             SEAM_CACHE.clear()
             with ocr_mod._ocr_lock:
                 ocr_mod._ocr_cache.clear()
+            from .inpaint import clear_inpaint_cache, clear_lama_sessions
+            clear_inpaint_cache()
+            clear_lama_sessions()
         self._send(200, {
             "settings": _public_settings(cfg),
             "models": get_models_status(cfg),
@@ -563,6 +566,9 @@ class Handler(BaseHTTPRequestHandler):
             _page_locks.clear()
         with tmod._translate_lock:
             _page_translation_state.clear()
+            tmod._page_sfx_tags.clear()
+        from .inpaint import clear_inpaint_cache
+        clear_inpaint_cache()
         self._send(200, {"closed": n})
 
     def api_close_page(self):
@@ -602,8 +608,8 @@ class Handler(BaseHTTPRequestHandler):
         req = json.loads(self._body() or b"{}")
         blocks = req.get("blocks") or []
         prev_context = req.get("prev_context") or []
-        glossary = req.get("glossary") or ""
         cfg = load_app_settings()
+        glossary = req.get("glossary") or cfg.get("translate_glossary", "")
         provider = cfg.get("translate_provider", "gemini")
         base_url = cfg.get("translate_base_url", "http://127.0.0.1:11434/v1")
         model = cfg.get("translate_model", "")
@@ -613,7 +619,7 @@ class Handler(BaseHTTPRequestHandler):
         api_key, _ = tmod._api_key_for(cfg)
 
         # Build prompt from blocks + context + glossary
-        prompt = _build_translate_prompt(blocks, prev_context, glossary, source_lang, target_lang, style)
+        prompt = tmod._build_prompt(blocks, prev_context, glossary, source_lang, target_lang, style)
         translations, usage = translate_with_retry(
             provider, base_url, model, api_key, prompt)
 
@@ -637,7 +643,7 @@ class Handler(BaseHTTPRequestHandler):
                 for b in page.blocks or []:
                     if b.id in tags:  # tags are keyed by int block id
                         b.sfx_cat = tags[b.id]
-        self._send(200, {"translations": out, "usage": usage})
+        self._send(200, {"translations": out, "sfx_tags": tags, "usage": usage})
 
     def api_translate_test(self):
         req = json.loads(self._body() or b"{}")
@@ -645,7 +651,11 @@ class Handler(BaseHTTPRequestHandler):
         provider = req.get("provider") or cfg.get("translate_provider", "gemini")
         base_url = req.get("base_url") or cfg.get("translate_base_url", "http://127.0.0.1:11434/v1")
         model = req.get("model") or cfg.get("translate_model", "")
-        api_key = req.get("api_key") or ""
+        api_key = (req.get("api_key") or "").strip()
+        if not api_key:
+            cfg_for_key = dict(cfg)
+            cfg_for_key["translate_provider"] = provider
+            api_key, _ = tmod._api_key_for(cfg_for_key)
         result = test_connection(provider, base_url, model, api_key)
         code = 200 if result.get("ok") else 400
         self._send(code, result)
@@ -774,25 +784,6 @@ def cv2_imdecode(data):
     import numpy as _np
     return _cv2.imdecode(_np.frombuffer(data, _np.uint8), _cv2.IMREAD_COLOR)
 
-
-def _build_translate_prompt(blocks, prev_context, glossary, source_lang, target_lang, style):
-    lines = []
-    lines.append(f"Translate from {source_lang} to {target_lang}. Style: {style}.")
-    if glossary:
-        lines.append("Glossary (Korean = English):")
-        for gline in str(glossary).split("\n"):
-            gline = gline.strip()
-            if gline:
-                lines.append("  - " + gline)
-    if prev_context:
-        lines.append("Recent context (KO -> EN) from the previous page:")
-        for ko, en in prev_context:
-            lines.append(f"  {ko} -> {en}")
-    lines.append("Bubbles (translate each, keep the id):")
-    for b in blocks:
-        lines.append(f"  id {b['id']}: {b.get('text', '')}")
-    lines.append('Output: {"translations": [{"id": <number>, "text": "<English>", "sfx_cat": "<optional>"}]}')
-    return "\n".join(lines)
 
 
 def main():

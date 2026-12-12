@@ -161,11 +161,25 @@ def _has_shadow(mask, img=None):
     return bool(np.any(diff.max(axis=1) > 40))
 
 
+def _to_rgb_array(img):
+    if img is None:
+        return None
+    if isinstance(img, Image.Image):
+        return np.array(img.convert("RGB"))
+    arr = np.asarray(img)
+    if arr.ndim == 2:
+        return np.stack([arr, arr, arr], axis=-1)
+    return arr
+
+
 def sample_style(mask, img=None):
     """Sample {fill, outline, outline_width, tilt, shadow} from mask + image."""
     stroke = _stroke_mask(mask)
     if not stroke.any():
         return dict(DEFAULT_STYLE)
+    img_arr = _to_rgb_array(img)
+    if img_arr is not None and img_arr.shape[:2] != stroke.shape[:2]:
+        img_arr = cv2.resize(img_arr, (stroke.shape[1], stroke.shape[0]), interpolation=cv2.INTER_AREA)
     k = np.ones((3, 3), np.uint8)
     core = cv2.erode(stroke.astype(np.uint8), k) > 0
     ring = stroke & ~core
@@ -174,18 +188,30 @@ def sample_style(mask, img=None):
     x0, x1 = int(xs.min()), int(xs.max()) + 1
     use = core if core.any() else stroke
     fill = DEFAULT_STYLE["fill"]
-    if img is not None and use.any():
-        reg = img[y0:y1, x0:x1]
+    outline = DEFAULT_STYLE["outline"]
+    if img_arr is not None and use.any():
+        reg = img_arr[y0:y1, x0:x1]
         sub = reg[use[y0:y1, x0:x1]]
         if sub.size:
             med = np.median(sub.reshape(-1, 3), axis=0)
             fill = tuple(int(v) for v in med)
+        # Sample outline from a 2px halo just outside the stroke; fall back to contrasting color
+        halo = (cv2.dilate(stroke.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & ~stroke
+        if halo.any():
+            h_px = img_arr[halo]
+            if h_px.size:
+                h_med = np.median(h_px.reshape(-1, 3), axis=0)
+                if np.abs(h_med - np.array(fill)).max() > 35:
+                    outline = tuple(int(v) for v in h_med)
+                else:
+                    lum = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]
+                    outline = (0, 0, 0) if lum > 140 else (255, 255, 255)
     return {
         "fill": fill,
-        "outline": DEFAULT_STYLE["outline"],
+        "outline": outline,
         "outline_width": _ring_width(ring),
         "tilt": tilt_from_mask(mask),
-        "shadow": _has_shadow(mask, img),
+        "shadow": _has_shadow(mask, img_arr),
     }
 
 
@@ -237,28 +263,37 @@ def render_sfx_image(lines, font, tilt=0, fill=(0, 0, 0),
                       outline=(255, 255, 255), outline_width=2,
                       shadow=False):
     """Render SFX text lines into a transparent RGBA image, rotated by tilt."""
-    from PIL import Image
     lines = [str(l) for l in (lines or []) if str(l).strip()]
     if not lines:
         return None
+    pad = max(4, int(outline_width) + 4)
     try:
         widths = [int(round(font.getlength(l))) for l in lines]
-        w = max(widths) if len(lines) == 1 else sum(widths) + 4 * (len(lines) - 1)
-        line_h = max(1, int(getattr(font, "size", 20) * 1.2))
-        h = line_h * len(lines)
+        line_h = max(1, int(round(getattr(font, "size", 20) * 1.25)))
+        w = max(widths) + 2 * pad
+        h = line_h * len(lines) + 2 * pad
     except Exception:
-        w, h = 200, 60
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        w, h, line_h = 200, 60, 24
+    img = Image.new("RGBA", (max(1, w), max(1, h)), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    x = 0
+    cx = w / 2.0
     for i, ln in enumerate(lines):
-        d.text((x, line_h * (i + 0.5)), ln, font=font, fill=fill,
+        d.text((cx, pad + line_h * (i + 0.5)), ln, font=font, fill=fill,
                stroke_width=outline_width, stroke_fill=outline, anchor="mm")
-        x += widths[i] + 4
     if tilt:
-        img = img.rotate(tilt, resample=Image.BICUBIC,
-                         center=(w / 2.0, h / 2.0))
+        img = img.rotate(tilt, resample=Image.BICUBIC, expand=True)
     return img
+
+
+def _paste_clamped(page_img, rgba_img, x, y):
+    pw, ph = page_img.size
+    iw, ih = rgba_img.size
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(pw, x + iw), min(ph, y + ih)
+    if x1 <= x0 or y1 <= y0:
+        return
+    crop = rgba_img.crop((x0 - x, y0 - y, x1 - x, y1 - y))
+    page_img.paste(crop, (x0, y0), crop)
 
 
 def paste_sfx(page_img, image, center, shadow=False):
@@ -266,15 +301,13 @@ def paste_sfx(page_img, image, center, shadow=False):
     if image is None:
         return
     w, h = image.size
-    cx, cy = int(center[0]), int(center[1])
+    cx, cy = int(round(center[0])), int(round(center[1]))
     x, y = cx - w // 2, cy - h // 2
     if shadow:
-        sw, sh = max(1, w - 4), max(1, h - 4)
-        s = image.resize((sw, sh), Image.BICUBIC)
-        sx, sy = x + 3, y + 3
-        if sx < 0 or sy < 0 or sx + sw > page_img.width or sy + sh > page_img.height:
-            return
-        page_img.paste(s, (sx, sy), s)
-    if x < 0 or y < 0 or x + w > page_img.width or y + h > page_img.height:
-        return
-    page_img.paste(image, (x, y), image)
+        from PIL import ImageFilter
+        alpha = image.split()[-1]
+        sh_alpha = alpha.point(lambda a: int(a * 0.55)).filter(ImageFilter.GaussianBlur(radius=2))
+        sh_img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        sh_img.putalpha(sh_alpha)
+        _paste_clamped(page_img, sh_img, x + 3, y + 3)
+    _paste_clamped(page_img, image, x, y)

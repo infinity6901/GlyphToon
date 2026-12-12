@@ -125,7 +125,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest ruff
       - name: Compile check
-        run: python -m py_compile glyphtoon.py core/*.py scripts/smoke_test.py tests/*.py
+        run: |
+          python -m py_compile glyphtoon.py core/*.py scripts/smoke_test.py tests/*.py
+          node --check web/app.js
       - name: Lint - real errors (always fatal)
         run: ruff check . --select E9,F63,F7,F82 --output-format=github
       - name: Lint - full report (rules in ruff.toml)

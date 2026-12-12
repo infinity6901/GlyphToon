@@ -158,3 +158,99 @@ def test_web_whitelist_refuses_other_files(server):
     assert status in (403, 404)
     status, _, _ = req(server, "/config.py")
     assert status == 404
+
+
+# ---------------------------------------------------------------- Phase 1-3 regression fixes
+def test_save_app_settings_preserves_inpaint_and_detector_types(tmp_path, monkeypatch):
+    from core import config as cfg_mod
+    monkeypatch.setattr(cfg_mod, "SETTINGS_PATH", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(cfg_mod, "_app_settings", None)
+    saved, changed = cfg_mod.save_app_settings({
+        "inpaint_mask_dilate": "7",
+        "inpaint_feather": 4,
+        "inpaint_crop_pad": "48",
+        "inpaint_size": 512,
+        "inpaint_strength": "0.75",
+        "inpaint_flat_thresh": 0.9,
+        "det_conf_thresh": "0.35",
+        "det_mask_thresh": 0.3,
+        "det_include_sfx": "False",
+    })
+    assert changed is True
+    assert saved["inpaint_mask_dilate"] == 7 and isinstance(saved["inpaint_mask_dilate"], int)
+    assert saved["inpaint_feather"] == 4 and isinstance(saved["inpaint_feather"], int)
+    assert saved["inpaint_crop_pad"] == 48 and isinstance(saved["inpaint_crop_pad"], int)
+    assert saved["inpaint_strength"] == 0.75 and isinstance(saved["inpaint_strength"], float)
+    assert saved["det_conf_thresh"] == 0.35 and isinstance(saved["det_conf_thresh"], float)
+    assert saved["det_include_sfx"] is False
+
+
+def test_render_page_with_sfx_bubble_does_not_crash(font_path):
+    from core.render import render_page
+    img = np.full((240, 260, 3), 255, np.uint8)
+    img[60:110, 50:190] = (40, 40, 220)  # coloured SFX stroke (BGR)
+    box = (40, 50, 200, 120)
+    roi = (30, 40, 210, 130)
+    mask = np.zeros((90, 180), np.uint8)
+    mask[20:70, 20:160] = 255
+    b = Block(id=0, box=box, text="BOOM!", line_h=28.0,
+              lines=[Line(box, "BOOM!", 0.95)],
+              flat=False, auto=True, avail=box, roi=roi, mask=mask,
+              sfx_cat="impact", sfx_style="auto", sfx_tilt=12, sfx_shadow=True)
+    page = Page(id="sfx1", name="sfx.png", raw=b"", mime="image/png", bgr=img, blocks=[b])
+    out = render_page(
+        page,
+        {"font_path": font_path, "size": 100, "spacing": 100, "bold": 0,
+         "upper": False, "color_mode": "auto", "color": "#000000",
+         "clean_mode": "flat", "clean_engine": "opencv"},
+        {0: {"text": "BOOM!\nCRASH!", "enabled": True, "sfx_cat": "impact"}},
+    )
+    assert out.size == (260, 240)
+
+
+def test_clean_bubble_preserves_unmasked_pixels():
+    clear_inpaint_cache()
+    img = np.full((200, 200, 3), 120, np.uint8)
+    img[20:40, 20:40] = (10, 200, 30)  # artwork inside crop_pad outside mask
+    box = (60, 60, 140, 100)
+    mask = np.zeros((40, 80), np.uint8)
+    mask[10:30, 15:65] = 255
+    b = Block(id=11, box=box, text="HI", line_h=20.0, lines=[],
+              flat=False, auto=True, avail=box, roi=box, mask=mask)
+    out_rgb, _m, _e = clean_bubble(img, b, clean_mode="flat", engine="opencv")
+    assert np.array_equal(out_rgb[20:40, 20:40], img[20:40, 20:40, ::-1])
+
+
+def test_gemini_translate_uses_header_system_instruction_and_usage(monkeypatch):
+    from core import translate as tr_mod
+    seen = {}
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            return json.dumps({
+                "candidates": [{"content": {"parts": [{"text": json.dumps({"translations": [{"id": 0, "text": "HI"}]})}]}}],
+                "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 4, "totalTokenCount": 16},
+            }).encode()
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+        seen["payload"] = json.loads(req.data.decode())
+        return FakeResp()
+
+    monkeypatch.setattr(tr_mod.urllib.request, "urlopen", fake_urlopen)
+    translations, usage = tr_mod._translate_once("gemini", "", "gemini-2.5-flash", "AIza-secret", "hello")
+    assert translations == [{"id": 0, "text": "HI"}]
+    assert usage["total_tokens"] == 16
+    assert "key=" not in seen["url"]
+    assert seen["headers"].get("x-goog-api-key") == "AIza-secret"
+    assert "systemInstruction" in seen["payload"]
+
+
+def test_autocorrect_middle_insertion():
+    assert ocr_mod.autocorrect_english("withut") == "without"
+    assert ocr_mod.autocorrect_english("abou") == "about"

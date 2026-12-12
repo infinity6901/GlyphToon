@@ -294,16 +294,30 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
     global_clean = settings.get("clean_mode", cfg.get("inpaint_clean_mode", "auto"))
 
     def _effective_mode(b):
-        return getattr(b, "clean_mode", "auto") or global_clean
+        bm = getattr(b, "clean_mode", "auto") or "auto"
+        return global_clean if bm == "auto" else bm
 
-    # Decide whether any enabled block needs neural cleaning or a clean override.
+    # Pre-sample SFX styles from the original (un-erased) page image.
+    sfx_styles = {}
+    for b, text, on in combined:
+        if not on:
+            continue
+        sfx_role = sfx_mod.classify_sfx(text, getattr(b, "sfx_cat", None) or None)
+        if sfx_role in sfx_mod.SFX_ROLES:
+            rx0, ry0, rx1, ry1 = b.roi if (b.roi and b.roi != (0, 0, 0, 0)) else b.box
+            roi_bgr = page.bgr[max(0, ry0):min(H, ry1), max(0, rx0):min(W, rx1)]
+            roi_rgb = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2RGB) if roi_bgr.size else None
+            sfx_styles[id(b)] = sfx_mod.resolve_style(b, img=roi_rgb)
+
+    # Only bypass erase_page() cache when at least one block actually needs neural/floating cleaning.
     use_inpaint = any(
         on and b.mask is not None and (
             _effective_mode(b) in ("neural", "floating")
-            or (_effective_mode(b) == "auto" and not getattr(b, "flat", True))
+            or (_effective_mode(b) == "auto" and engine == "lama_onnx")
+            or (_effective_mode(b) == "auto" and engine == "auto_hybrid" and not getattr(b, "flat", True))
         )
         for b, _t, on in combined
-    ) or engine != "opencv"
+    )
 
     if top_pad == 0 and bot_pad == 0:
         if use_inpaint:
@@ -410,7 +424,7 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
             # style (fill, outline, width, tilt, shadow) instead of the
             # dialogue look.
             if sfx_role in sfx_mod.SFX_ROLES:
-                style = sfx_mod.resolve_style(b, img=img)
+                style = sfx_styles.get(id(b)) or sfx_mod.resolve_style(b)
                 sfx_img = sfx_mod.render_sfx_image(
                     lines, font,
                     tilt=style.get("tilt", 0),
@@ -421,7 +435,7 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
                 )
                 if sfx_img is not None:
                     sfx_mod.paste_sfx(
-                        img, sfx_img, (cx, cy),
+                        img, sfx_img, (cx, cy + top_pad),
                         shadow=bool(style.get("shadow", False)))
                 continue
             top = (cy + top_pad) - lh * len(lines) / 2
