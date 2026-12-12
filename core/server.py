@@ -606,8 +606,10 @@ class Handler(BaseHTTPRequestHandler):
         if not page:
             return self._fail("unknown page", 404)
         req = json.loads(self._body() or b"{}")
-        blocks = req.get("blocks") or []
-        prev_context = req.get("prev_context") or []
+        blocks = tmod.normalise_blocks(req.get("blocks"))
+        prev_context = tmod.normalise_context(req.get("prev_context"))
+        if not blocks:
+            return self._fail("Nothing to translate: no bubbles were sent for this page.")
         cfg = load_app_settings()
         glossary = req.get("glossary") or cfg.get("translate_glossary", "")
         provider = cfg.get("translate_provider", "gemini")
@@ -643,7 +645,9 @@ class Handler(BaseHTTPRequestHandler):
                 for b in page.blocks or []:
                     if b.id in tags:  # tags are keyed by int block id
                         b.sfx_cat = tags[b.id]
-        self._send(200, {"translations": out, "sfx_tags": tags, "usage": usage})
+        sent = {b["id"] for b in blocks if str(b.get("text", "")).strip() and b.get("enabled", True)}
+        missing = sorted(sent - set(out))  # bubbles the model skipped keep their OCR text
+        self._send(200, {"translations": out, "sfx_tags": tags, "usage": usage, "missing": missing})
 
     def api_translate_test(self):
         req = json.loads(self._body() or b"{}")

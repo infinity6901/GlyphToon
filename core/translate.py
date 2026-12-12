@@ -153,6 +153,38 @@ def _build_prompt(blocks, prev_context, glossary, source_lang, target_lang, styl
     return "\n".join(lines)
 
 
+def normalise_blocks(blocks):
+    """Keep only well-formed {id, text, ...} entries from the page's block list."""
+    out = []
+    for b in blocks or []:
+        if not isinstance(b, dict):
+            continue
+        try:
+            bid = int(b["id"])
+        except Exception:
+            continue
+        out.append(dict(b, id=bid, text=str(b.get("text", ""))))
+    return out
+
+
+def normalise_context(ctx, limit=12):
+    """Accept [[ko, en], ...] or [{src, dst}, ...] and return [(ko, en), ...]."""
+    pairs = []
+    for item in ctx or []:
+        try:
+            if isinstance(item, dict):
+                ko, en = item.get("src", item.get("ko", "")), item.get("dst", item.get("en", ""))
+            elif isinstance(item, (list, tuple)):
+                ko, en = item[0], item[1]
+            else:
+                continue
+            if str(ko).strip() and str(en).strip():
+                pairs.append((str(ko), str(en)))
+        except Exception:
+            continue
+    return pairs[-limit:]
+
+
 def _seam_dedupe(blocks):
     """De-duplicate seam-stitched bubbles: a bubble shared across a page boundary is
     sent once (the page that owns it). Returns the list to send."""
@@ -275,19 +307,19 @@ def _pace_key(provider, base_url):
 
 
 def _wait_for_pace(provider, base_url, rpm_limit):
-    """Ensure minimum spacing between requests for the same provider+base_url."""
+    """Ensure minimum spacing between requests for the same provider+base_url.
+    The next free slot is reserved under the lock, so two threads can never fire together."""
     if not rpm_limit or rpm_limit <= 0:
         return
     min_gap = 60.0 / float(rpm_limit)
     key = _pace_key(provider, base_url)
     with _translate_lock:
-        last = _last_request_time.get(key, 0.0)
-    now = _t_now()
-    elapsed = now - last
-    if elapsed < min_gap:
-        time.sleep(min_gap - elapsed)
-    with _translate_lock:
-        _last_request_time[key] = _t_now()
+        now = _t_now()
+        slot = max(now, _last_request_time.get(key, 0.0) + min_gap)
+        _last_request_time[key] = slot
+    delay = slot - now
+    if delay > 0:
+        time.sleep(delay)
 
 
 def _translate_once(provider, base_url, model, api_key, prompt, timeout=120):
@@ -318,8 +350,55 @@ def _translate_once(provider, base_url, model, api_key, prompt, timeout=120):
                               "total_tokens": usage.get("total_tokens", 0)}
 
 
+_MAX_WAIT = 90.0
+
+
+def _retry_delay_from_body(body):
+    """Gemini puts the wait time in the error body (RetryInfo.retryDelay, e.g. "28s")."""
+    try:
+        info = json.loads(body).get("error", {})
+        for d in info.get("details", []) or []:
+            rd = d.get("retryDelay")
+            if rd:
+                return float(str(rd).rstrip("s"))
+    except Exception:
+        pass
+    return None
+
+
+def _is_daily_quota(body):
+    """True only when the *daily* (or billing) quota is used up, which waiting won't fix.
+    A per-minute limit also says "exceeded your current quota", so look at the quota id."""
+    low = (body or "").lower()
+    if "insufficient_quota" in low:  # OpenAI-style: out of credit
+        return True
+    try:
+        info = json.loads(body).get("error", {})
+        for d in info.get("details", []) or []:
+            for v in d.get("violations", []) or []:
+                qid = str(v.get("quotaId", "")) + " " + str(v.get("quotaMetric", ""))
+                if "perday" in qid.lower().replace("_", "").replace(" ", "") or "per day" in qid.lower():
+                    return True
+    except Exception:
+        pass
+    return "per day" in low or "perday" in low.replace("_", "").replace(" ", "")
+
+
+def _http_error_message(code, body):
+    snippet = (body or "")[:200]
+    if code == 404:
+        return f"Model or endpoint not found (404). Check the model name in Settings > Translate. {snippet}"
+    if code == 400:
+        return f"The provider rejected the request (400). {snippet}"
+    return f"Translation request failed ({code}): {snippet}"
+
+
 def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120):
-    """Translate with pacing + retry on 429/503. Fail-fast on 401/403/quota."""
+    """Translate with pacing and retries.
+
+    Retried: 429 per-minute limits (waits the server's Retry-After / retryDelay), 500/502/503/504,
+    and network errors. Fails at once: 401/403 (bad key), exhausted daily quota or credit, and any
+    other 4xx such as a wrong model name (retrying cannot fix those)."""
     rpm = 10
     try:
         raw_rpm = load_app_settings().get("translate_rpm_limit", 10)
@@ -338,33 +417,29 @@ def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120
                 body = e.read().decode("utf-8", errors="replace")
             except Exception:
                 pass
-            low = body.lower()
             if code in (401, 403):
                 raise RuntimeError(f"Authentication failed ({code}). Check your API key and provider.")
-            if "exceeded your current quota" in low or "billing" in low:
+            if code == 429 and _is_daily_quota(body):
                 raise RuntimeError(f"API quota exhausted ({code}): {body[:200]}")
-            if "quota" in low or "rate" in low or code == 429:
+            if code == 429 or code in (500, 502, 503, 504):
+                what = "Rate limited" if code == 429 else "Provider unavailable"
                 if attempt >= 3:
-                    raise RuntimeError(f"Translation rate-limited after {attempt + 1} attempts: {body[:200]}")
-                retry_after = None
+                    raise RuntimeError(f"{what} ({code}) after {attempt + 1} attempts: {body[:200]}")
+                wait = None
                 try:
-                    ra = e.headers.get("Retry-After")
+                    ra = e.headers.get("Retry-After") if e.headers else None
                     if ra:
-                        retry_after = float(ra)
+                        wait = float(ra)
                 except Exception:
-                    retry_after = None
-                wait = retry_after if retry_after else _BACKOFF_SECONDS[min(attempt, 2)]
-                time.sleep(wait * random.uniform(0.8, 1.2))
-                last_error = RuntimeError(f"Rate limited ({code}): {body[:200]}")
+                    wait = None
+                if wait is None:
+                    wait = _retry_delay_from_body(body)
+                if wait is None:
+                    wait = _BACKOFF_SECONDS[min(attempt, 2)]
+                time.sleep(min(wait, _MAX_WAIT) * random.uniform(1.0, 1.2))
+                last_error = RuntimeError(f"{what} ({code}): {body[:200]}")
                 continue
-            if code == 503:
-                if attempt >= 3:
-                    raise RuntimeError(f"Provider unavailable after {attempt + 1} attempts: {body[:200]}")
-                wait = _BACKOFF_SECONDS[min(attempt, 2)]
-                time.sleep(wait * random.uniform(0.8, 1.2))
-                last_error = RuntimeError(f"Provider unavailable (503): {body[:200]}")
-                continue
-            raise RuntimeError(f"Translation request failed ({code}): {body[:200]}")
+            raise RuntimeError(_http_error_message(code, body))
         except Exception as e:
             last_error = e
             if attempt >= 3:

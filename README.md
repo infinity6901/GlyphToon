@@ -44,7 +44,7 @@ retype them in any font. Use **Download .cbz** when you're happy with the result
 
 ## Building releases
 
-Push a tag like `v0.1.0`, or run the **Build GlyphToon** workflow by hand. GitHub Actions builds
+Push a tag like `v0.1.0`, or run the **GlyphToon QA + Build** workflow (it also runs on every push to main) by hand. GitHub Actions builds
 the three apps with PyInstaller and attaches them to a Release.
 
 ## What's new in 1.4

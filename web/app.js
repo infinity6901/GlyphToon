@@ -1285,10 +1285,11 @@ async function translateSingle(p,i){
         b.text=trans[b.id];b.translated=true;applied++;
       }
     });
-    p.translated=true;
+    const missing=(res.missing||[]).length;
+    p.translated=applied>0||blocks.length===0;  // a page with nothing translated stays retryable
     drawBlocks();queue(0);
     status('');
-    toast(`Translated ${applied} bubble(s) on ${p.name.split('/').pop()}`,4000);
+    toast(`Translated ${applied} bubble(s) on ${p.name.split('/').pop()}`+(missing?` — ${missing} bubble(s) came back untranslated and kept their original text`:''),missing?7000:4000);
     return {applied,total:blocks.length,usage:res.usage};
   }catch(err){status('');toast('Translation failed: '+err.message);throw err;}
 }

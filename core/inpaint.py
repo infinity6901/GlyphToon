@@ -244,6 +244,23 @@ def _ort_gpu_provider():
 # LaMa letterbox inpainting
 # ----------------------------------------------------------------------------
 
+def _lama_to_255(result, canvas, mask_canvas):
+    """Bring the model output to 0..255.
+
+    The input is fed in 0..1. The pinned LaMa file answers in 0..255, other exports answer in 0..1.
+    Tell them apart by comparing with the input outside the hole (about x1 vs about x255), never by
+    the output's maximum alone: a nearly black panel also has a tiny maximum and must not become white.
+    """
+    keep = mask_canvas < 0.5
+    if keep.any():
+        in_mean = float(canvas[keep].mean())
+        if in_mean > 0.05:  # bright enough to tell the two scales apart
+            out_mean = float(result[keep].mean())
+            if out_mean / in_mean < 8.0:  # same scale as the 0..1 input
+                return result * 255.0
+    return result  # default: the pinned model's 0..255
+
+
 def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
     """Run LaMa ONNX on a (image, mask) pair.
 
@@ -300,8 +317,7 @@ def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
         return None
 
     result = out[0].transpose(1, 2, 0)  # [size, size, 3] RGB
-    if float(np.max(result)) <= 1.5 and float(np.min(result)) >= -0.1:
-        result = result * 255.0
+    result = _lama_to_255(result, canvas, mask_canvas)
     result = np.clip(result, 0.0, 255.0)
     result = result[y0:y0 + new_h, x0:x0 + new_w]
     result = cv2.resize(result, (w, h), interpolation=cv2.INTER_LINEAR)

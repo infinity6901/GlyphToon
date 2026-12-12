@@ -2,7 +2,7 @@
 # Style-only and "security hygiene" rules are left out on purpose: this is a local desktop app that
 # deliberately catches broad exceptions so one bad page can't take the whole app down.
 line-length = 120
-target-version = "py39"
+target-version = "py310"
 
 [lint]
 select = ["E4", "E7", "E9", "F", "B"]
