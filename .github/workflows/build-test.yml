@@ -1,12 +1,14 @@
 name: GlyphToon QA + Build
 
 # Stages (same idea as a mobile-app pipeline):
+# Runs on every push to main, on pull requests, on v* tags (which also publish) and by hand.
 #   Plan -> Gate 1: lint + unit tests -> Package apps (Win/Mac/Linux) -> Stage 2: packaged-app smoke tests
 #        -> QA + failure report -> Publish GitHub Release
 on:
   pull_request:
     branches: [main]
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -126,7 +128,7 @@ jobs:
         run: python -m py_compile glyphtoon.py scripts/smoke_test.py
       - name: Lint - real errors (always fatal)
         run: ruff check . --select E9,F63,F7,F82 --output-format=github
-      - name: Lint - full report
+      - name: Lint - full report (rules in ruff.toml)
         continue-on-error: ${{ needs.plan.outputs.strict_lint != 'true' }}
         run: ruff check . --output-format=github
       - name: Unit tests
