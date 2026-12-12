@@ -334,9 +334,9 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
         else:
             base = erase_page(page, enabled_detected, enabled_manual)
     else:
-        # Seam path: keep the existing OpenCV erase for seam-stitched pages.
-        # Neural inpainting across stitched page strips is expensive; flat fill
-        # is the safe default here.
+        # Seam path: stitch strips first, then run the exact same clean_bubble()
+        # (LaMa / MI-GAN / flat fill) with y-shifted coordinates so neural
+        # inpainting works on seam-stitched webtoon strips too.
         parts = []
         if top_pad:
             parts.append(prev_page.bgr[-top_pad:])
@@ -347,6 +347,9 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
         EH = base.shape[0]
         for b, _t, on in combined:
             if not on or b.mask is None:
+                continue
+            mode = _effective_mode(b)
+            if mode == "floating":
                 continue
             X0, Y0, X1, Y1 = b.roi
             y0s, y1s = Y0 + top_pad, Y1 + top_pad
@@ -359,10 +362,32 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
                 y1s = EH
             if y1s <= y0s or my1 <= my0:
                 continue
-            region = np.ascontiguousarray(base[y0s:y1s, X0:X1])
-            mask = np.ascontiguousarray(b.mask[my0:my1, :])
-            if region.shape[:2] == mask.shape[:2]:
-                base[y0s:y1s, X0:X1] = cv2.inpaint(region, mask, 3, cv2.INPAINT_TELEA)
+            if use_inpaint:
+                bx0, by0, bx1, by1 = b.box
+                shifted = Block(
+                    id=b.id,
+                    box=(bx0, max(0, by0 + top_pad), bx1, min(EH, by1 + top_pad)),
+                    text=b.text,
+                    line_h=b.line_h,
+                    lines=b.lines,
+                    bg=b.bg,
+                    color=b.color,
+                    flat=b.flat,
+                    auto=b.auto,
+                    avail=b.avail,
+                    roi=(X0, y0s, X1, y1s),
+                    mask=np.ascontiguousarray(b.mask[my0:my1, :]),
+                    clean_mode=getattr(b, "clean_mode", "auto"),
+                    sfx_cat=getattr(b, "sfx_cat", "dialogue"),
+                )
+                cleaned_rgb, _mask, _eng = clean_bubble(
+                    base, shifted, clean_mode=mode, engine=engine, settings=cfg)
+                base = cv2.cvtColor(cleaned_rgb, cv2.COLOR_RGB2BGR)
+            else:
+                region = np.ascontiguousarray(base[y0s:y1s, X0:X1])
+                mask = np.ascontiguousarray(b.mask[my0:my1, :])
+                if region.shape[:2] == mask.shape[:2]:
+                    base[y0s:y1s, X0:X1] = cv2.inpaint(region, mask, 3, cv2.INPAINT_TELEA)
 
     img = Image.fromarray(cv2.cvtColor(base, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(img)

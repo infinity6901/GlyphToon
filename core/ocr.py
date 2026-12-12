@@ -1203,7 +1203,13 @@ def analyze_block(img, blk):
         ring = roi.reshape(-1, 3)
     bg = np.median(ring, axis=0)
     d_ring = np.abs(ring.astype(np.int16) - bg).max(axis=1)
-    blk.flat = bool((d_ring < 28).mean() >= flat_thresh) and len(ring) >= 40
+    # Require both tight uniformity (<16) and low 95th-percentile spread (<24) so
+    # smooth radial gradient bubbles are cleaned with neural inpainting instead of flat-fill blotches.
+    blk.flat = (
+        len(ring) >= 40
+        and bool((d_ring < 16).mean() >= flat_thresh)
+        and float(np.percentile(d_ring, 95)) < 24.0
+    )
     bg_rgb = tuple(int(v) for v in bg[::-1])
     blk.bg = bg_rgb
     bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]

@@ -302,9 +302,17 @@ def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
             return None
         out = sess.run(None, feed)[0]
     except Exception as exc:
-        logger.warning("LaMa inpainting failed (%s: %s); falling back to OpenCV cleaning",
-                       type(exc).__name__, exc)
-        return None
+        # If DirectML/GPU failed on LaMa (e.g. DFT ops), retry once on CPU before giving up
+        try:
+            cpu_sess = _get_lama_session(device_pref="cpu")
+            if cpu_sess is not None and cpu_sess is not sess:
+                out = cpu_sess.run(None, feed)[0]
+            else:
+                raise exc
+        except Exception as exc2:
+            logger.warning("LaMa inpainting failed (%s: %s); falling back",
+                           type(exc2).__name__, exc2)
+            return None
 
     result = out[0].transpose(1, 2, 0)  # [size, size, 3] RGB
     unmasked = mask_canvas < 0.5
@@ -398,7 +406,7 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
     clean_mode = clean_mode or cfg.get("inpaint_clean_mode", "auto")
 
     dilate = int(cfg.get("inpaint_mask_dilate", 5))
-    if getattr(block, "sfx_cat", "dialogue") not in (None, "", "dialogue"):
+    if not getattr(block, "flat", True) or getattr(block, "sfx_cat", "dialogue") not in (None, "", "dialogue"):
         dilate = max(dilate + 8, 13)
     feather = int(cfg.get("inpaint_feather", 3))
     pad = int(cfg.get("inpaint_crop_pad", 64))
