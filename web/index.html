@@ -351,11 +351,13 @@
         <label>Cleaning engine <span id="engineBadge" class="badge"></span></label>
         <div class="field-row">
           <select id="sCleanEngine" onchange="refreshSettingsUI()">
-            <option value="auto_hybrid">Auto hybrid — LaMa when available, else OpenCV</option>
+            <option value="auto_hybrid">Auto hybrid — LaMa / MI-GAN when available, else OpenCV</option>
             <option value="opencv">OpenCV only — flat fill, no download needed</option>
-            <option value="lama_onnx">LaMa ONNX neural — requires the LaMa model download</option>
+            <option value="lama_onnx">LaMa ONNX neural — highest quality (~208 MB)</option>
+            <option value="migan_onnx">MI-GAN ONNX fast neural — lightweight (~28 MB, zero DFT ops)</option>
           </select>
-          <button id="btnDlLama" onclick="dlModel('lama_onnx')" style="display:none">Download</button>
+          <button id="btnDlLama" onclick="dlModel('lama_onnx')" style="display:none">Download LaMa</button>
+          <button id="btnDlMigan" onclick="dlModel('migan_onnx')" style="display:none">Download MI-GAN (28 MB)</button>
         </div>
         <small id="engineHint"></small>
       </div>

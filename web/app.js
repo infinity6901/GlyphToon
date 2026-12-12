@@ -1403,25 +1403,35 @@ function refreshSettingsUI(){
     devH.textContent='No ONNX GPU provider detected. On Windows, run: pip uninstall onnxruntime -y && pip install onnxruntime-directml (or onnxruntime-gpu for CUDA).';
   }
 
-  // Cleaning engine badge (LaMa availability)
+  // Cleaning engine badge (LaMa + MI-GAN availability)
   const eng=$('sCleanEngine').value, engB=$('engineBadge'), engH=$('engineHint');
-  const lama=modelStatus.lama_onnx||{};
+  const lama=modelStatus.lama_onnx||{}, migan=modelStatus.migan_onnx||{};
+  const anyNeural=!!(lama.ready||migan.ready);
+  $('btnDlLama').style.display='none';
+  if($('btnDlMigan'))$('btnDlMigan').style.display='none';
   if(eng==='opencv'){setBadge(engB,true,'OpenCV');engH.textContent='Flat fill only — fast, no model download.';}
   else if(eng==='lama_onnx'){
-    if(lama.ready){setBadge(engB,true,`LaMa ready (${lama.size_mb} MB)`);engH.textContent='Neural inpainting via LaMa ONNX.';}
-    else{setBadge(engB,false,'LaMa not downloaded');engH.textContent=`Download the LaMa model (~${lama.size_hint||'200 MB'}) to enable neural inpainting.`;}
+    if(lama.ready){setBadge(engB,true,`LaMa ready (${lama.size_mb} MB)`);engH.textContent='Neural inpainting via LaMa FP32 ONNX (falls back to MI-GAN → OpenCV).';}
+    else{setBadge(engB,false,'LaMa not downloaded');engH.textContent=`Download LaMa (${lama.size_hint||'~208 MB'}) or MI-GAN (${migan.size_hint||'~28 MB'}) to enable neural inpainting.`;}
     $('btnDlLama').style.display=lama.ready?'none':'inline-block';
+    if($('btnDlMigan'))$('btnDlMigan').style.display=migan.ready?'none':'inline-block';
+  }else if(eng==='migan_onnx'){
+    if(migan.ready){setBadge(engB,true,`MI-GAN ready (${migan.size_mb} MB)`);engH.textContent='Fast neural inpainting via MI-GAN ONNX (MIT, zero DFT ops).';}
+    else{setBadge(engB,false,'MI-GAN not downloaded');engH.textContent=`Download MI-GAN (${migan.size_hint||'~28 MB'}) for fast, lightweight neural inpainting.`;}
+    if($('btnDlMigan'))$('btnDlMigan').style.display=migan.ready?'none':'inline-block';
   }else{ // auto_hybrid
-    if(lama.ready){setBadge(engB,true,`LaMa + OpenCV`);engH.textContent='Uses LaMa for neural cleaning when available, OpenCV otherwise.';}
-    else{setBadge(engB,true,'OpenCV (LaMa missing)');engH.textContent='LaMa not downloaded; neural cleaning falls back to OpenCV flat fill.';}
+    if(lama.ready){setBadge(engB,true,'LaMa + OpenCV');engH.textContent='Uses LaMa for artwork (MI-GAN → OpenCV fallback), OpenCV for flat bubbles.';}
+    else if(migan.ready){setBadge(engB,true,`MI-GAN + OpenCV`);engH.textContent='Uses MI-GAN for artwork, OpenCV for flat bubbles.';}
+    else{setBadge(engB,true,'OpenCV (no neural model)');engH.textContent='Download LaMa (~208 MB) or MI-GAN (~28 MB) to enable neural cleaning over artwork.';}
     $('btnDlLama').style.display=lama.ready?'none':'inline-block';
+    if($('btnDlMigan'))$('btnDlMigan').style.display=migan.ready?'none':'inline-block';
   }
 
   // Cleaning mode hint
   const cm=$('sCleanMode').value, ch=$('cleanHint');
   if(cm==='auto'){setBadge($('cleanBadge'),true,'Auto');ch.textContent='Flat fill for solid bubbles, neural for artwork.';}
   else if(cm==='flat'){setBadge($('cleanBadge'),true,'Flat');ch.textContent='OpenCV flat fill for every bubble.';}
-  else if(cm==='neural'){setBadge($('cleanBadge'),!!lama.ready,'Neural');ch.textContent=lama.ready?'LaMa neural inpainting for every bubble.':'LaMa not available — falls back to OpenCV flat fill.';}
+  else if(cm==='neural'){setBadge($('cleanBadge'),anyNeural,'Neural');ch.textContent=anyNeural?'Neural inpainting (LaMa / MI-GAN) for every bubble.':'No neural model downloaded — falls back to OpenCV flat fill.';}
   else if(cm==='floating'){setBadge($('cleanBadge'),true,'Floating');ch.textContent='Original bubble art is kept; retyped text is placed beside each bubble.';}
 }
 async function openSettings(){

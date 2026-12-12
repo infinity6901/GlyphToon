@@ -253,3 +253,16 @@ def test_gemini_translate_uses_header_system_instruction_and_usage(monkeypatch):
 
 def test_autocorrect_middle_insertion():
     assert ocr_mod.autocorrect_english("withut") == "without"
+
+
+def test_migan_engine_option_accepted_and_falls_back(font_path):
+    from core.render import sanitize_render_settings
+    s = sanitize_render_settings({"clean_engine": "migan_onnx", "clean_mode": "auto"}, font_path)
+    assert s["clean_engine"] == "migan_onnx"
+    img = np.full((160, 160, 3), 240, np.uint8)
+    box = (30, 30, 120, 90)
+    mask = np.full((60, 90), 255, np.uint8)
+    b = Block(id=20, box=box, text="HI", line_h=20.0, lines=[], flat=False, auto=True, avail=box, roi=box, mask=mask)
+    out_rgb, _m, eng = clean_bubble(img, b, clean_mode="auto", engine="migan_onnx")
+    assert out_rgb.shape == img.shape
+    assert eng in ("migan_onnx", "lama_onnx", "opencv")

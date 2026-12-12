@@ -134,7 +134,7 @@ def sanitize_render_settings(raw, font_path):
         "color_mode": mode if mode in ("auto", "black", "white", "custom") else "auto",
         "color": "#%02x%02x%02x" % (r, g, b),
         "clean_mode": clean_mode if clean_mode in ("auto", "flat", "neural", "floating") else "auto",
-        "clean_engine": clean_engine if clean_engine in ("opencv", "lama_onnx", "auto_hybrid") else "auto_hybrid",
+        "clean_engine": clean_engine if clean_engine in ("opencv", "lama_onnx", "migan_onnx", "auto_hybrid") else "auto_hybrid",
     }
 
 
@@ -313,7 +313,7 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
     use_inpaint = any(
         on and b.mask is not None and (
             _effective_mode(b) in ("neural", "floating")
-            or (_effective_mode(b) == "auto" and engine == "lama_onnx")
+            or (_effective_mode(b) == "auto" and engine in ("lama_onnx", "migan_onnx"))
             or (_effective_mode(b) == "auto" and engine == "auto_hybrid" and not getattr(b, "flat", True))
         )
         for b, _t, on in combined

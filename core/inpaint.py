@@ -405,7 +405,7 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
     elif clean_mode == "neural":
         use_neural = True
     else:  # auto
-        use_neural = (engine == "lama_onnx") or (
+        use_neural = (engine in ("lama_onnx", "migan_onnx")) or (
             engine == "auto_hybrid" and not block_flat
         )
         if engine == "auto_hybrid" and block_flat:
@@ -461,11 +461,18 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
             return out_rgb, mask_d, engine_used
 
     if use_neural:
-        result_rgb = _lama_letterbox_inpaint(crop, mask_d, size=size, strength=strength)
-        engine_used = "lama_onnx"
-        if result_rgb is None:
+        if engine == "migan_onnx":
             result_rgb = _migan_inpaint(crop, mask_d, strength=strength)
-            engine_used = "migan_onnx" if result_rgb is not None else "opencv"
+            engine_used = "migan_onnx"
+            if result_rgb is None:
+                result_rgb = _lama_letterbox_inpaint(crop, mask_d, size=size, strength=strength)
+                engine_used = "lama_onnx" if result_rgb is not None else "opencv"
+        else:
+            result_rgb = _lama_letterbox_inpaint(crop, mask_d, size=size, strength=strength)
+            engine_used = "lama_onnx"
+            if result_rgb is None:
+                result_rgb = _migan_inpaint(crop, mask_d, strength=strength)
+                engine_used = "migan_onnx" if result_rgb is not None else "opencv"
         if result_rgb is None:
             result_rgb = _opencv_inpaint_crop(crop, mask_d)
             engine_used = "opencv"
