@@ -6,6 +6,40 @@ build/
 dist/
 *.spec
 .venv/
+.pytest_cache/
+.ruff_cache/
 
-# Real pages for hand-testing (never committed)
+# Real pages for hand-testing (copyrighted artwork — never committed)
 local_samples/
+/Sample Chapter/
+
+# Personal settings — can contain API keys. Start from the example instead:
+#   copy settings.example.json settings.json
+/settings.json
+
+# Downloaded AI models (hundreds of MB; the app downloads them on request)
+/models/
+
+# Local notes and logs
+/important-enviornment.txt
+/*.log
+
+# Craft Anything's own local records — not part of the project
+/craft.json
+/feed.json
+/usage.json
+/usage.unreadable.json
+/questions.json
+/assets.json
+/transcript.json
+/extract-transcript.json
+/agent-session.jsonl
+/inbox/
+/checks/
+/capture/
+/investigation.cany/
+/ghidra-stopped
+/ghidra-stop.lock
+/reference/
+/attachments/
+/pinned

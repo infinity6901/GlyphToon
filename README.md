@@ -3,10 +3,18 @@
 Change the font of text in comic, manhwa and webtoon pages. GlyphToon finds the speech-bubble text,
 erases it and redraws it in any font you choose, with a live preview.
 
-- Open loose images, whole folders, or `.cbz` files
-- Save pages as PNG/JPG, or bundle everything into a new `.cbz` (page order and `ComicInfo.xml` kept)
+- Open loose images, whole folders, or `.cbz` files — with a picture of every page in the list
+- Save pages as PNG/JPG/WebP, or bundle everything into a new `.cbz` (page order and `ComicInfo.xml` kept)
+- Drop whole font-pack `.zip` files into the `fonts/` folder (or upload one with **+ Add font**) — the `.ttf`/`.otf` inside are unpacked automatically; press **↻** by Favourites to re-scan the folder
 - Fix misread words and switch individual bubbles on or off
-- Runs fully offline on your computer
+- Find & replace fixes the same misread on every page at once, and undo/redo (Ctrl+Z) takes back any change on the current page
+- Star your favourite fonts to keep them at hand; the list opens scrolled to the font you're using
+- Common comic-lettering misreads are repaired automatically (e.g. MUCH, THOUGHT, WITHOUT, ABOUT), even without the optional word-splitting helper
+- Bubbles over artwork are cleaned with the LaMa neural inpainter (auto hybrid); flat-colour bubbles still clean fast with OpenCV
+- Translate a page or a whole chapter while retypesetting (Gemini, or any OpenAI-compatible endpoint such as Ollama/LM Studio) — see **Translate Page / All** and Settings → Translate
+- Sound effects are recognised and redrawn with their own style (impact, motion, soft, …)
+- Copy a page's text with one click (**Copy page text**), compare flat-fill vs neural cleaning bubble by bubble, and press **?** for keyboard shortcuts
+- Runs locally on your computer; nothing is sent anywhere unless you enable an optional cloud translation provider or download an optional model
 
 ## Download
 
@@ -20,15 +28,34 @@ pip install -r requirements.txt        # add pywebview for a native window: pip 
 python glyphtoon.py                    # --browser to force your web browser
 ```
 
+Needs Python 3.10+. Optional AI models (better OCR recognizers, the LaMa
+inpainter) are downloaded from inside the app when you ask for them; they are
+not part of this repo. Your personal `settings.json` (which can hold API keys)
+is likewise not in the repo — copy `settings.example.json` to
+`settings.json` if you want to start from the defaults file, or just let the
+app create it.
+
 Saved files go to `output/` next to the script (or `~/GlyphToon/output` in the packaged app).
-Your own `.ttf` / `.otf` fonts can be added in the app, or dropped in the `fonts/` folder.
+Your own `.ttf` / `.otf` fonts — loose files or whole `.zip` font packs — can be added in the app, or dropped in the `fonts/` folder.
+
+To try it quickly, drop a chapter `.cbz` (or a folder of page images) onto the window:
+GlyphToon scans the first page, shows the detected bubbles on the right, and lets you
+retype them in any font. Use **Download .cbz** when you're happy with the result.
 
 ## Building releases
 
 Push a tag like `v0.1.0`, or run the **Build GlyphToon** workflow by hand. GitHub Actions builds
 the three apps with PyInstaller and attaches them to a Release.
 
+## What's new in 1.4
+
+- Fixed the Vision-LLM (VLM) text recognizer, which crashed on missing imports, and made neural-cleaning failures explain themselves in the log instead of failing silently
+- Copy-page-text button, `?` shortcut for help, and double-click protection on every save/export button
+- Cleaning several bubbles on a page now reliably cleans all of them, and the clean-up cache uses a fraction of the memory
+- Packaged apps now bundle the web interface correctly, and release builds are versioned and smoke-tested again
+- The codebase passes strict lint (`ruff check .`) and gained regression tests for the fixes above
+
 ## Roadmap
 
-- Korean to English translation while retypesetting
 - Better handling of text over artwork and sound effects
+- More OCR/recognizer choices without extra downloads

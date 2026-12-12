@@ -1,4 +1,5 @@
 rapidocr-onnxruntime
+onnxruntime
 opencv-python-headless
 pillow
 numpy

@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GlyphToon</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236355e8'/%3E%3Ctext x='32' y='45' font-size='36' font-family='sans-serif' font-weight='bold' fill='white' text-anchor='middle'%3EG%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=1.4">
+</head>
+<body>
+
+<aside class="leftp">
+  <div class="side-hd">
+    <div class="brand"><div class="brand-dot">G</div>GlyphToon</div>
+    <span id="pageCount" class="badge" style="display:none">0 pages</span>
+    <button class="ghost sm" id="themeBtn" onclick="cycleTheme()" title="Switch light / dark theme" aria-label="Switch light or dark theme"></button>
+  </div>
+
+  <div class="side-body">
+    <div class="sec">
+      <div class="grid2">
+        <button class="primary" onclick="pick.click()">
+          <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          Open / .cbz
+        </button>
+        <button onclick="pickDir.click()">
+          <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          Folder
+        </button>
+      </div>
+      <input id="pick" type="file" accept="image/*,.cbz,.zip" multiple hidden>
+      <input id="pickDir" type="file" webkitdirectory hidden>
+      <div class="pages" id="pages"></div>
+      <div class="grid2">
+        <button class="sm" id="scanAllBtn" onclick="scanAll()" title="Run text detection on every open page now">Scan all pages</button>
+        <button class="sm" onclick="clearAll()" title="Close every page and forget all edits">Close all</button>
+      </div>
+      <div class="grid2">
+        <button class="sm ghost" onclick="exportProject()" title="Download a backup of your text edits, drawn bubbles and font choice">Backup edits</button>
+        <button class="sm ghost" onclick="projUp.click()" title="Restore edits from a backup file (open the same pages first)">Restore edits</button>
+      </div>
+      <input id="projUp" type="file" accept=".json,application/json" hidden>
+    </div>
+
+    <div class="sec">
+      <div class="sec-hd">
+        <span>Font</span>
+        <span class="row" style="gap:2px">
+          <button class="ghost sm" id="favOnlyBtn" onclick="toggleFavOnly()" title="Show only your favourite fonts (star a font in the list)" aria-pressed="false">★ Favourites</button>
+          <button class="ghost sm" onclick="refreshFonts()" title="Re-scan the fonts folder — picks up fonts or zip packs you just added" aria-label="Re-scan the fonts folder">↻</button>
+          <button class="ghost sm" onclick="fontUp.click()" title="Upload a .ttf/.otf font, or a .zip font pack">+ Add font</button>
+        </span>
+      </div>
+      <input type="text" id="fontFilter" placeholder="Search fonts…" aria-label="Search fonts">
+      <div class="font-list" id="fontList" role="listbox" aria-label="Fonts"></div>
+      <div class="font-spec" title="Preview of the selected font">
+        <span class="spec-sample" id="fontSpecSample">AaBbCc Gg Rr 123</span>
+        <span class="spec-name" id="fontSpecName">No font picked</span>
+      </div>
+      <input id="fontUp" type="file" accept=".ttf,.otf,.zip" hidden>
+      <small>Tip: drop a font-pack <b>.zip</b> into the fonts folder (or upload one above) — GlyphToon unpacks the fonts inside automatically.</small>
+    </div>
+
+    <div class="sec">
+      <div class="sec-hd">
+        <span>Typography</span>
+        <button class="ghost sm" onclick="resetLook()" title="Reset size, spacing, and boldness">Reset</button>
+      </div>
+      <div>
+        <label class="ctl">Size <span id="vSize">100%</span></label>
+        <input type="range" id="size" min="50" max="160" value="100">
+      </div>
+      <div>
+        <label class="ctl">Line spacing <span id="vSpacing">100%</span></label>
+        <input type="range" id="spacing" min="70" max="140" value="100">
+      </div>
+      <div>
+        <label class="ctl">Boldness <span id="vBold">0</span></label>
+        <input type="range" id="bold" min="0" max="8" value="0">
+      </div>
+      <div class="row" style="margin-top:2px">
+        <select id="colorMode" style="flex:1">
+          <option value="auto">Original colour</option>
+          <option value="black">Black</option>
+          <option value="white">White</option>
+          <option value="custom">Custom colour</option>
+        </select>
+        <input type="color" id="color" value="#000000" title="Custom text colour">
+      </div>
+      <label class="row" style="gap:8px;cursor:pointer;margin-top:2px;font-size:12.5px;color:var(--ink2)">
+        <input type="checkbox" id="upper"> Force ALL CAPS
+      </label>
+    </div>
+  </div>
+
+  <div class="side-ft">
+    <div class="row">
+      <select id="fmt" style="flex:1" aria-label="Save format">
+        <option value="png">PNG (lossless)</option>
+        <option value="jpg">JPG (smaller)</option>
+        <option value="webp">WebP (smallest)</option>
+      </select>
+      <button onclick="saveCurrent()" id="saveOne" title="Save current page into the output folder">Save page</button>
+    </div>
+    <div class="grid2">
+      <button onclick="downloadCurrent()" title="Download the current page to your downloads folder">Download page</button>
+      <button class="primary" onclick="downloadCbz()" title="Download a retyped .cbz of every open page">Download .cbz</button>
+    </div>
+    <div class="grid2">
+      <button onclick="saveAll()" id="saveAll" title="Save every page into the output folder">Save all</button>
+      <button onclick="saveCbz()" id="saveCbz" title="Save a retyped .cbz into the output folder">Export .cbz</button>
+    </div>
+    <small id="outPath" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></small>
+  </div>
+</aside>
+
+<main>
+  <div class="bar">
+    <button class="ghost sm panel-toggle left-t" onclick="togglePanel('left')" aria-label="Show pages and font panel">☰</button>
+    <div class="seg" role="group" aria-label="View mode">
+      <button id="mRes" class="on" onclick="setMode('res')" aria-pressed="true">Result</button>
+      <button id="mCmp" onclick="setMode('cmp')" aria-pressed="false" title="Drag the divider to compare original and result">Compare</button>
+      <button id="mOrig" onclick="setMode('orig')" aria-pressed="false">Original + boxes</button>
+    </div>
+    <div class="seg" role="group" aria-label="Scroll mode" title="Switch between continuous manhwa scroll and single page">
+      <button id="vScroll" class="on" onclick="setViewMode('scroll')" aria-pressed="true">Scroll</button>
+      <button id="vSingle" onclick="setViewMode('single')" aria-pressed="false">Page</button>
+    </div>
+    <span id="cmpCtl">Before <input type="range" id="cmpRange" min="2" max="98" value="50" aria-label="Compare divider position"> After</span>
+
+    <div class="sep"></div>
+
+    <div class="row" style="gap:3px">
+      <button class="ghost sm" id="btnPrev" onclick="stepPage(-1)" title="Previous page (Left arrow)" aria-label="Previous page" disabled>
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <input type="number" id="pageNum" min="1" value="1" disabled title="Page number — type and press Enter" aria-label="Page number">
+      <span id="navIdx" style="font-size:12px;color:var(--mute);text-align:center;font-variant-numeric:tabular-nums">pages</span>
+      <button class="ghost sm" id="btnNext" onclick="stepPage(1)" title="Next page (Right arrow)" aria-label="Next page">
+        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="row" style="gap:3px">
+      <button class="ghost sm" onclick="zoomStep(-15)" title="Zoom out (−)" aria-label="Zoom out">−</button>
+      <button class="ghost sm" id="btnZoom" onclick="setZoom(0)" title="Click to fit width (0)" style="min-width:46px;font-variant-numeric:tabular-nums">Fit</button>
+      <button class="ghost sm" onclick="zoomStep(15)" title="Zoom in (+)" aria-label="Zoom in">+</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <button class="sm" onclick="rescan()" title="Re-run OCR on this page">
+      <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      Re-scan
+    </button>
+    <button class="sm primary" id="btnProcOne" onclick="processCurrentPage()" title="Scan &amp; render the current page">
+      <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+      Process Page
+    </button>
+    <button class="sm" id="btnProcAll" onclick="processAllPages()" title="Scan &amp; pre-render all loaded pages">
+      <svg viewBox="0 0 24 24"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>
+      Process All
+    </button>
+    <button class="sm" id="btnAddBubble" onclick="toggleAddBubble()" aria-pressed="false" title="Draw a box around a missed bubble on the Original view, then type its text">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      Add bubble
+    </button>
+    <button class="sm" id="btnTrPage" onclick="translatePage()" title="Translate this page's enabled bubbles (Korean &rarr; English)">
+      <svg viewBox="0 0 24 24"><path d="M8 13.876V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-3.124m0 0L10.414 13.07a1 1 0 0 0-1.414 0l-4.244 4.243a1 1 0 0 0 1.414 1.414L10 14.414V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.586m0 0L15.586 13.07a1 1 0 0 0-1.414 0l-4.244 4.243a1 1 0 0 0 1.414 1.414L15 14.414V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-3.124"/></svg>
+      Translate Page
+    </button>
+    <button class="sm" id="btnTrAll" onclick="translateAllPages()" title="Translate every untranslated scanned page">
+      <svg viewBox="0 0 24 24"><path d="M5 3v4a2 2 0 0 0 2 2h4v10a2 2 0 0 0 2 2h4V7h-4a2 2 0 0 0-2 2V3zm2 14h4v-4h-4zm14-8h-4V7h4z"/></svg>
+      Translate All
+    </button>
+    <button class="pill" id="ocrPill" onclick="openSettings()" title="Click to configure OCR &amp; translation settings">
+      <span class="pill-dot"></span>
+      <span id="ocrPillTxt">OCR Settings</span>
+    </button>
+    <button class="ghost sm panel-toggle right-t" onclick="togglePanel('right')" aria-label="Show detected text panel">Text</button>
+    <button class="ghost sm" onclick="openHelp()" title="Help and keyboard shortcuts" aria-label="Help">?</button>
+
+    <span id="status" aria-live="polite"></span>
+  </div>
+  <div id="prog" style="display:none"><div id="progFill"></div></div>
+
+  <div id="view">
+    <div class="empty" id="empty">
+      <div class="empty-ic">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+      </div>
+      <h3>Drop comic pages or a .cbz here</h3>
+      <p>GlyphToon detects speech bubbles, erases the original lettering, and redraws it in any font you pick—100% locally.</p>
+      <div class="chips"><span class="chip">1 · Detect text</span><span class="chip">2 · Pick a font</span><span class="chip">3 · Export .cbz</span></div>
+      <button class="primary" onclick="pick.click()" style="margin-top:4px">Open pages or .cbz…</button>
+      <small>Missed a bubble? Use <b>Add bubble</b> and drag a box around it.</small>
+    </div>
+    <div id="stack" class="scroll" style="display:none"></div>
+  </div>
+</main>
+
+<aside class="right">
+  <div class="side-hd">
+    <div style="display:flex;align-items:center;gap:7px">
+      <span style="font-weight:600;font-size:13.5px">Detected text</span>
+      <span id="blkCount" class="badge" style="display:none">0</span>
+    </div>
+    <div class="row" style="gap:3px">
+      <button class="ghost sm" id="undoBtn" onclick="undoPage()" title="Undo last change on this page (Ctrl+Z)" aria-label="Undo" disabled>↩</button>
+      <button class="ghost sm" id="redoBtn" onclick="redoPage()" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>↪</button>
+    </div>
+  </div>
+  <div style="padding:8px 16px;border-bottom:1px solid var(--line);display:flex;gap:3px;flex-wrap:wrap;flex-shrink:0">
+    <button class="ghost sm" onclick="toggleAllBlocks('all')" title="Retype every bubble, including text over artwork">All</button>
+    <button class="ghost sm" onclick="toggleAllBlocks('flat')" title="Retype only clean speech bubbles (skip text over artwork)">Flat only</button>
+    <button class="ghost sm" onclick="toggleAllBlocks('none')" title="Disable all blocks">None</button>
+    <button class="ghost sm" onclick="checkBubbles()" title="Warn about empty bubbles or text squeezed too small to fit">Check</button>
+    <button class="ghost sm" onclick="copyPageText()" title="Copy this page's enabled bubble text, in reading order">Copy page text</button>
+  </div>
+  <div style="padding:10px 16px;border-bottom:1px solid var(--line);flex-shrink:0">
+    <input type="text" id="blkFilter" placeholder="Filter bubbles by text…" aria-label="Filter bubbles by text">
+    <details id="frDetails" style="margin-top:8px">
+      <summary style="cursor:pointer;font-size:12px;color:var(--ink2)">Find &amp; replace text…</summary>
+      <div class="subbox" style="margin-top:8px">
+        <input type="text" id="frFind" placeholder="Find this text" aria-label="Text to find">
+        <input type="text" id="frRepl" placeholder="Replace with" aria-label="Replacement text">
+        <select id="frScope" aria-label="Where to replace">
+          <option value="page">This page only</option>
+          <option value="all">All open pages</option>
+        </select>
+        <label class="row" style="gap:8px;font-size:12px;color:var(--ink2);cursor:pointer"><input type="checkbox" id="frCase"> Match case exactly</label>
+        <button class="sm primary" onclick="findReplace()">Replace everywhere it appears</button>
+        <small>Handy for fixing the same misread on every page. ALL-CAPS bubbles stay ALL CAPS.</small>
+      </div>
+    </details>
+  </div>
+  <div class="side-body" id="blocks" style="gap:8px">
+    <small>Open a page to detect and edit speech-bubble text here.</small>
+  </div>
+</aside>
+
+<div class="scrim" id="scrim" onclick="closePanels()"></div>
+<div class="drop-ov" id="dropOv"><div class="drop-box">Drop images or .cbz files to open</div></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div class="modal-bg" id="settingsModal" onclick="if(event.target===this)closeSettings()">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="modal-hd">
+      <h3>Settings</h3>
+      <button class="ghost sm" onclick="closeSettings()">✕</button>
+    </div>
+    <div class="tabs">
+      <button id="tabOcr" class="on" onclick="setSettingsTab('ocr')">OCR</button>
+      <button id="tabGen" onclick="setSettingsTab('gen')">General</button>
+      <button id="tabTr" onclick="setSettingsTab('tr')">Translate</button>
+    </div>
+    <div class="modal-bd" id="paneOcr">
+      <div class="field">
+        <label>Text detector <span id="detBadge" class="badge"></span></label>
+        <div class="field-row">
+          <select id="sDet" onchange="refreshSettingsUI()">
+            <option value="rapidocr">RapidOCR PP-OCRv4 (Built-in · fast)</option>
+            <option value="ctd">Comic-Text-Detector (ONNX · manhwa/manga)</option>
+            <option value="ysgyolo">YSGYolo Bubble Detector (Custom ONNX)</option>
+          </select>
+          <button id="btnDlDet" onclick="dlModel('ctd')" style="display:none">Download</button>
+        </div>
+        <small id="detHint"></small>
+      </div>
+
+      <div class="subbox" id="boxYsg" style="display:none">
+        <div class="field">
+          <label>YSGYolo .onnx model path</label>
+          <input type="text" id="sYsgPath" placeholder="Leave blank to auto-load from models/ysgyolo/*.onnx">
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Text recognizer <span id="recBadge" class="badge"></span></label>
+        <div class="field-row">
+          <select id="sRec" onchange="refreshSettingsUI()">
+            <option value="rapidocr_v4">RapidOCR PP-OCRv4 (Built-in)</option>
+            <option value="ppocr_v5_en">English PP-OCRv5 (ONNX · best for English manhwa)</option>
+            <option value="ppocr_v5_ko">Korean PP-OCRv5 (ONNX · Hangul)</option>
+            <option value="manga_ocr">Manga-OCR (Japanese · requires pip install manga-ocr)</option>
+            <option value="vlm">Vision LLM / PaddleOCR-VL (OpenAI-compatible API)</option>
+          </select>
+          <button id="btnDlRec" onclick="dlModel($('sRec').value)" style="display:none">Download</button>
+        </div>
+        <small id="recHint"></small>
+      </div>
+
+      <div class="subbox" id="boxVlm" style="display:none">
+        <div class="field">
+          <label>API Base URL (Ollama, LM Studio, vLLM, etc.)</label>
+          <input type="text" id="sVlmUrl" placeholder="http://127.0.0.1:11434/v1">
+        </div>
+        <div class="field">
+          <label>Model name</label>
+          <input type="text" id="sVlmModel" placeholder="qwen2.5vl:7b or paddleocr-vl">
+        </div>
+        <div class="field">
+          <label>API Key (optional)</label>
+          <div class="field-row">
+            <input type="password" id="sVlmKey" placeholder="Leave empty for local servers" autocomplete="off">
+            <button type="button" id="btnClearVlmKey" class="sm" onclick="clearVlmKey()" style="display:none">Clear</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Hardware acceleration <span id="devBadge" class="badge"></span></label>
+        <select id="sDevice" onchange="refreshSettingsUI()">
+          <option value="auto">Auto (GPU if available, else CPU)</option>
+          <option value="gpu">Prefer GPU (CUDA / DirectML)</option>
+          <option value="cpu">CPU only</option>
+        </select>
+        <small id="devHint"></small>
+      </div>
+
+      <div class="subbox">
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input type="checkbox" id="sWordRefine"> Word-level re-recognition (fixes comic spacing &amp; U/L)
+        </label>
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input type="checkbox" id="sCleanText"> Clean comic OCR glitches (ellipses, ALL-CAPS, U/L)
+        </label>
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input type="checkbox" id="sAutocorrect"> Auto-correct English OCR misspellings (e.g. DLMB → DUMB)
+        </label>
+        <div class="field" style="margin-top:2px">
+          <label>Minimum confidence <span id="vMinScore">0.45</span></label>
+          <input type="range" id="sMinScore" min="0.20" max="0.85" step="0.05" value="0.45" oninput="$('vMinScore').textContent=(+this.value).toFixed(2)">
+        </div>
+      </div>
+
+      <div class="subbox">
+        <label>Bubble cleaning <span id="cleanBadge" class="badge"></span></label>
+        <div class="field-row">
+          <select id="sCleanMode">
+            <option value="auto">Auto (flat fill for solid bubbles, neural for artwork)</option>
+            <option value="flat">Flat fill only — fast, best for solid-colour bubbles</option>
+            <option value="neural">Neural inpainting — best over artwork and gradients</option>
+            <option value="floating">Floating — keep original art, place text beside the bubble</option>
+          </select>
+        </div>
+        <small id="cleanHint"></small>
+      </div>
+
+      <div class="field">
+        <label>Cleaning engine <span id="engineBadge" class="badge"></span></label>
+        <div class="field-row">
+          <select id="sCleanEngine">
+            <option value="auto_hybrid">Auto hybrid — LaMa when available, else OpenCV</option>
+            <option value="opencv">OpenCV only — flat fill, no download needed</option>
+            <option value="lama_onnx">LaMa ONNX neural — requires the LaMa model download</option>
+          </select>
+          <button id="btnDlLama" onclick="dlModel('lama')" style="display:none">Download</button>
+        </div>
+        <small id="engineHint"></small>
+      </div>
+    </div>
+
+    <div class="modal-bd" id="paneGen" style="display:none">
+      <div class="subbox">
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input type="checkbox" id="sStitchSeams"> Stitch speech bubbles split across consecutive pages
+        </label>
+        <small>Detects and re-typesets bubbles sliced across page boundaries as one seamless block, keeping exported page sizes unchanged.</small>
+      </div>
+      <div class="field">
+        <label>Default save format</label>
+        <select id="sDefFmt">
+          <option value="png">PNG (lossless)</option>
+          <option value="jpg">JPG (smaller)</option>
+          <option value="webp">WebP (smallest)</option>
+        </select>
+      </div>
+      <div class="subbox">
+        <div style="font-size:12px;font-weight:600">App folders</div>
+        <div class="pathbox" id="pathsInfo"></div>
+        <div><button class="sm" onclick="openOutFolder()">Open the save folder</button></div>
+      </div>
+      <small>Saved pages and .cbz files go to the output folder above. Use <b>Download page</b> / <b>Download .cbz</b> (left panel) to save straight to your browser downloads instead.</small>
+    </div>
+
+    <div class="modal-bd" id="paneTr" style="display:none">
+      <div class="subbox">
+        <div style="font-size:12px;font-weight:600">Translation provider</div>
+        <div class="field">
+          <label>Provider</label>
+          <select id="sTrProvider">
+            <option value="gemini">Gemini (cloud)</option>
+            <option value="openai_compat">OpenAI-compatible (Ollama / LM Studio / local)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Model name</label>
+          <input type="text" id="sTrModel" placeholder="e.g. gemini-1.5-flash or llava:7b">
+        </div>
+        <div class="field">
+          <label>API Base URL (openai_compat only)</label>
+          <input type="text" id="sTrBaseUrl" placeholder="http://127.0.0.1:11434/v1">
+        </div>
+        <div class="field">
+          <label>API Key (optional)</label>
+          <div class="field-row">
+            <input type="password" id="sTrKey" placeholder="Leave empty for local servers" autocomplete="off">
+            <button type="button" id="btnClearTrKey" class="sm" onclick="clearTrKey()" style="display:none">Clear</button>
+            <button class="sm" id="btnTrTest" onclick="testTrConnection(this)" title="Send a test request to the provider">Test connection</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Source → Target language</label>
+          <div class="grid2" style="margin-top:4px">
+            <select id="sTrSrc" style="flex:1">
+              <option value="ko">Korean</option>
+              <option value="en">English</option>
+              <option value="ja">Japanese</option>
+              <option value="zh">Chinese</option>
+            </select>
+            <select id="sTrTgt" style="flex:1">
+              <option value="en">English</option>
+              <option value="ko">Korean</option>
+              <option value="ja">Japanese</option>
+              <option value="zh">Chinese</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Style</label>
+          <select id="sTrStyle">
+            <option value="all_caps_comic">ALL CAPS comic lettering</option>
+            <option value="natural_comic">Natural comic phrasing</option>
+            <option value="literal">Literal translation</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Glossary (Korean = English, one per line)</label>
+          <textarea id="sTrGlossary" rows="3" placeholder="쾅 = BOOM\n두근 = thump"></textarea>
+        </div>
+        <div class="field">
+          <label>Rolling context (pairs from previous page)</label>
+          <input type="number" id="sTrCtx" min="0" max="50" value="6">
+        </div>
+        <div class="field">
+          <label>Requests per minute (0 = no pacing)</label>
+          <input type="number" id="sTrRpm" min="0" max="120" value="10">
+        </div>
+        <small class="warn">Heads-up: page text is sent to the provider you choose above. Free tiers may use submitted content for training. Switch to a local model (Ollama / LM Studio) if you'd rather keep everything on your computer.</small>
+      </div>
+      <div class="subbox">
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input type="checkbox" id="sTrShowOrig"> Show the original text above each translated bubble
+        </label>
+        <small>Handy for checking a translation against the original wording.</small>
+      </div>
+    </div>
+
+    <div class="modal-ft">
+      <button onclick="closeSettings()">Cancel</button>
+      <button class="primary" onclick="saveSettings()">Save settings</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="cleanCompareModal" onclick="if(event.target===this)closeCleanCompare()">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Compare bubble cleaning" style="width:min(800px,100%)">
+    <div class="modal-hd">
+      <h3>Flat fill vs neural inpainting</h3>
+      <button class="ghost sm" onclick="closeCleanCompare()">✕</button>
+    </div>
+    <div class="modal-bd" style="padding:0">
+      <div style="display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;padding:14px 18px;overflow:auto">
+        <img id="cmpPreviewImg" style="max-width:740px;width:100%;max-height:520px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:6px;display:block">
+        <small>Left: flat fill &nbsp;·&nbsp; Right: neural inpainting</small>
+      </div>
+    </div>
+    <div class="modal-ft">
+      <button class="ghost sm" onclick="closeCleanCompare()">Close</button>
+      <button class="sm" onclick="applyCleanMode('flat')">Apply flat fill to this bubble</button>
+      <button class="sm primary" onclick="applyCleanMode('neural')">Apply neural to this bubble</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="helpModal" onclick="if(event.target===this)closeHelp()">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Help and shortcuts" style="width:min(520px,100%)">
+    <div class="modal-hd"><h3>Help &amp; shortcuts</h3><button class="ghost sm" onclick="closeHelp()" aria-label="Close help">✕</button></div>
+    <div class="modal-bd">
+      <div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:6px">Missed a bubble?</div>
+        <small style="font-size:12.5px">Switch to <b>Original + boxes</b>, press <b>Add bubble</b>, then drag a box around the missed text on the page. Type its text in the list on the right. Use <b>Delete</b> on a bubble card to restore the original lettering there.</small>
+      </div>
+      <div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:6px">Compare view</div>
+        <small style="font-size:12.5px">In <b>Compare</b> mode, drag the purple divider on the page (or use the slider) to wipe between the original and your retyped page.</small>
+      </div>
+      <table class="help-table">
+        <tr><td><span class="kbd">←</span> <span class="kbd">→</span></td><td>Previous / next page</td></tr>
+        <tr><td><span class="kbd">Home</span> / <span class="kbd">End</span></td><td>First / last page</td></tr>
+        <tr><td><span class="kbd">PgUp</span> / <span class="kbd">PgDn</span></td><td>Previous / next page</td></tr>
+        <tr><td><span class="kbd">+</span> <span class="kbd">−</span> <span class="kbd">0</span></td><td>Zoom in / out / fit width</td></tr>
+        <tr><td><span class="kbd">Ctrl</span>+wheel</td><td>Zoom the page</td></tr>
+        <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">S</span></td><td>Save current page to the output folder</td></tr>
+        <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Z</span> / <span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">Z</span></td><td>Undo / redo your last change on this page</td></tr>
+        <tr><td><span class="kbd">Ctrl</span>+<span class="kbd">Enter</span></td><td>In a text box: jump to the next bubble</td></tr>
+        <tr><td><span class="kbd">Esc</span></td><td>Close dialogs / cancel drawing a bubble</td></tr>
+        <tr><td><span class="kbd">?</span></td><td>Open this help</td></tr>
+      </table>
+      <div>
+        <div style="font-weight:600;font-size:13px;margin-bottom:6px">Same mistake on many pages?</div>
+        <small style="font-size:12.5px">Use <b>Find &amp; replace</b> at the top of the Detected text list to fix a misread word everywhere at once. Star fonts in the font list to keep your favourites handy, and use the <b>↩</b> button (or Ctrl+Z) to undo any change on the current page.</small>
+      </div>
+      <small>Tip: <b>Backup edits</b> (left panel) downloads a small file with all your text fixes. Reopen the same pages later and choose <b>Restore edits</b> to bring them back. Comic font packs (<b>.zip</b>) can be dropped into the fonts folder or uploaded with <b>+ Add font</b> — they're unpacked automatically, and the <b>↻</b> button by Favourites re-scans the folder. Saves can be PNG, JPG or WebP. Everything runs locally — nothing is uploaded.</small>
+    </div>
+    <div class="modal-ft"><button class="primary" onclick="closeHelp()">Got it</button></div>
+  </div>
+</div>
+
+<script src="app.js?v=1.4"></script>
+</body></html>

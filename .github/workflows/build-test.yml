@@ -81,7 +81,7 @@ jobs:
           IN_TAG: ${{ inputs.release_tag }}
           IN_PRE: ${{ inputs.prerelease }}
         run: |
-          VERSION=$(grep -oP '^APP_VERSION\s*=\s*"\K[^"]+' glyphtoon.py || echo "0")
+          VERSION=$(grep -oP '^APP_VERSION\s*=\s*"\K[^"]+' core/config.py || echo "0")
           SHORT=$(git rev-parse --short HEAD)
           build=true; smoke=true; cycles=3; strict=false; publish=false; pre=false; tag=""
           if [ "$EVENT" = "workflow_dispatch" ]; then
@@ -125,7 +125,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest ruff
       - name: Compile check
-        run: python -m py_compile glyphtoon.py scripts/smoke_test.py
+        run: python -m py_compile glyphtoon.py core/*.py scripts/smoke_test.py tests/*.py
       - name: Lint - real errors (always fatal)
         run: ruff check . --select E9,F63,F7,F82 --output-format=github
       - name: Lint - full report (rules in ruff.toml)
@@ -165,7 +165,12 @@ jobs:
       - name: Build app
         shell: bash
         run: |
+          # The frontend lives in web/ and the server resolves it under
+          # sys._MEIPASS/web when frozen, so it must be bundled as data
+          # (separator is ";" on Windows, ":" on macOS/Linux).
+          if [ "${{ matrix.name }}" = "windows" ]; then SEP=";"; else SEP=":"; fi
           pyinstaller --noconfirm --windowed --name GlyphToon \
+            --add-data "web${SEP}web" \
             --collect-all rapidocr_onnxruntime \
             --collect-all wordninja \
             --hidden-import webview \

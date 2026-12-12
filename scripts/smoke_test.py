@@ -100,6 +100,16 @@ def main():
                 time.sleep(1)
         print(f"up after {time.time() - t0:.1f}s", flush=True)
 
+        # --- the web frontend must be served (catches a packaged app that
+        # forgot to bundle the web/ data files in)
+        _, home = c.call("GET", "/")
+        if b"GlyphToon" not in home or b"app.js" not in home:
+            raise SystemExit("FAIL homepage did not serve the GlyphToon web UI")
+        _, js = c.call("GET", "/app.js")
+        if len(js) < 1000:
+            raise SystemExit("FAIL app.js missing or suspiciously small")
+        print("ok  web UI served", flush=True)
+
         # --- security: cross-site requests must be refused, the API key must not be echoed
         c.call("POST", "/api/settings", b'{"vlm_base_url":"http://attacker.example/v1"}',
                {"Origin": "https://evil.example", "Content-Type": "text/plain"}, expect=403)

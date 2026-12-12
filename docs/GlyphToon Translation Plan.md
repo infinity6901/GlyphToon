@@ -1,8 +1,8 @@
-# GlyphToon Scanlation Pipeline: Translation, Inpainting & SFX Plan (v2.1)
+# GlyphToon Scanlation Pipeline: Translation, Inpainting & SFX Plan (v2.2)
 
 This is the revised plan for taking GlyphToon from "retypeset English bubbles in a new font" to a full **Scan, Translate, Review, Clean, Render** tool for Korean manhwa.
 
-**What changed from v1:** (v2.1 adds web cache-busting, local-model translation in Phase 1, aspect-ratio letterboxing for LaMa, and records the open-question decisions.) the phases are reordered so translation ships first (it only depends on the refactor, and flat speech bubbles already work); scope is cut into Must / Should / Later; packaging, security and licensing corrections are folded in; and every phase keeps its test gate, now aligned with the CI pipeline the repo already has.
+**What changed from v1:** (v2.1 added web cache-busting, local-model translation in Phase 1, aspect-ratio letterboxing for LaMa, and recorded the open-question decisions; v2.2 folds in the full **Recommended SFX Fonts by Situation** table, **3-Signal Automatic SFX Font Selection**, and matching test details under Section 8.3.) The phases are reordered so translation ships first (it only depends on the refactor, and flat speech bubbles already work); scope is cut into Must / Should / Later; packaging, security and licensing corrections are folded in; and every phase keeps its test gate, now aligned with the CI pipeline the repo already has.
 
 ## 1. Goals and Design Principles
 
@@ -30,7 +30,7 @@ Open chapter (.cbz / folder)
 [3 Review]     Side-by-side KO/EN, per-bubble edits, overflow check
    |
    v
-[4 Clean + Render]  Flat bubbles: solid fill. Non-flat/SFX: neural inpaint (Phase 3) or Floating
+[4 Clean + Render]  Flat bubbles: solid fill. Non-flat/SFX: neural inpaint (Phase 2) or Floating
    |
    v
 Export PNG / JPG / CBZ
@@ -42,7 +42,7 @@ Export PNG / JPG / CBZ
 | :--- | :--- |
 | **Must** | Modular refactor with cache-busting; Gemini and OpenAI-compatible (Ollama / LM Studio) text translation with glossary and rolling context; rate-limit pacing and resume; key masking; orig_text review and revert; Backup/Restore edits |
 | **Should** | CTD pixel masks; one neural inpainter (LaMa) with crop cache; SFX style sampling (fill, outline, tilt); Floating (no-erase) SFX mode; per-bubble clean mode |
-| **Later / optional** | MI-GAN and AOT-GAN; six-role SFX font map with auto-classification; vision retry; multi-page micro-batching; ComfyUI/SD backend; manual mask brush; detector tuning sliders beyond two or three |
+| **Later / optional** | MI-GAN and AOT-GAN; six-role SFX font map with 3-signal auto-classification; vision retry; multi-page micro-batching; ComfyUI/SD backend; manual mask brush; detector tuning sliders beyond two or three |
 
 ## 4. Roadmap Overview
 
@@ -51,8 +51,8 @@ Export PNG / JPG / CBZ
 | 0 | Modular refactor | Same app, cleaner code, CI still green |
 | 1 | Translation MVP | Open a Korean chapter, Scan, Translate (Gemini or a local model), Review, Render on flat bubbles |
 | 2 | CTD masks + neural inpainting | Clean text off artwork (hair, faces, gradients) |
-| 3 | SFX styling | Sampled colour/outline/tilt, Floating mode, optional font roles |
-| 4 | Polish and optional backends | Vision retry, local LLM, micro-batching, mask brush, ComfyUI |
+| 3 | SFX styling | Sampled colour/outline/tilt, Floating mode, optional six-role SFX font map |
+| 4 | Polish and optional backends | Vision retry, micro-batching, mask brush, ComfyUI |
 
 ## 5. Phase 0: Modular Refactor (zero behaviour change)
 
@@ -212,16 +212,39 @@ Under **Advanced**: `inpaint_mask_dilate`, `inpaint_feather`, `inpaint_crop_pad`
 - **Floating** leaves the original Korean art untouched and places small outlined English beside it (above, below, left, right or custom offset).
 - Per-SFX card controls: fill, outline colour and width, rotation, shadow toggle, opacity.
 
-### 8.3 Font roles (optional, last)
+### 8.3 Font roles & automatic SFX font selection (optional, Later)
 
-A six-role map (`impact`, `slash`, `motion`, `soft`, `mech`, `horror`) lets users assign any `.ttf` / `.otf` per role, with unassigned roles falling back to a default font. Roles can be chosen from the translation model's `sfx_cat` tag, an offline keyword dictionary (Korean and English stems), and mask tie-breakers (stroke weight, edge jaggedness).
+When moving beyond a single default SFX font, manhwa SFX falls cleanly into **six core mood roles**. Users map any `.ttf` / `.otf` in `fonts/` to each role in **Settings > Inpaint & SFX** via `sfx_font_map` (`default`, `impact`, `slash`, `motion`, `soft`, `mech`, `horror`), with any unassigned role falling back to `sfx_font_map.default` (and `sfx_auto_font` toggling automatic selection on/off).
 
-**Licensing:** only bundle fonts with open licences (for example SIL OFL fonts such as Bangers, Kalam, Permanent Marker, Creepster). "Free for indie" fonts (for example some Blambot fonts) must **not** be bundled in the public repo. Link to them in the README and let users add them in the app.
+#### Recommended SFX Fonts by Situation
+
+| Role Key | Typical Sounds | Open-Licensed Picks (Safe to Bundle — SIL OFL) | Free-for-Indie Picks (User-Added Only) | Classic Pro Equivalents |
+| :--- | :--- | :--- | :--- | :--- |
+| `impact` | *BOOM, CRASH, SLAM, THUD, POW* | **Bangers** (Google Fonts) | **Badaboom BB**, **Palooka**, **Crash Landing** (Blambot) | **Biff Bam Boom** (Comicraft), **Fight to the Finish BB** |
+| `slash` | *SHING, SLICE, CRACK, ZAP, SNAP* | — *(falls back to Bangers / default unless mapped)* | **Blam Blam** (Blambot), **SmackAttack BB**, **Action Man** | **Blambastic BB** |
+| `motion` | *WHOOSH, SWISH, WIPE, WAFT, DASH* | **Permanent Marker**, **Dela Gothic One** (Google Fonts) | **Komika Axis** | **Brushzerker BB** |
+| `soft` | *SMILE, PAT, BLUSH, TAP, SIGH, RUSTLE* | **Kalam**, **Patrick Hand** (Google Fonts) | **Komika Hands** | **Meanwhile**, **Might Makes Right BB** |
+| `mech` | *CLANG, CLICK, BEEP, WHIRR, CLANK* | **Rampart One** (Google Fonts) | **Komika Display** | **Mech Effects One BB** |
+| `horror` | *CREAK, DRIP, GROWL, SHIVER, SQUELCH* | **Creepster**, **Butcherman**, **Nosifer**, **Eater** (Google Fonts) | **Blowhole** (wet/splash, Blambot) | **Beelzebrush BB** |
+
+**Licensing:** only bundle fonts with open licences (such as the SIL OFL Google Fonts column above). "Free for indie" fonts (for example Blambot's free-for-indie family) and commercial fonts must **not** be bundled in the public repo—link to them in the README and let users drop them into `fonts/` inside the app.
+
+#### 3-Signal Automatic SFX Font Selection
+
+Font selection runs with zero extra API calls by combining three signals in priority order:
+
+1. **Translation LLM `sfx_cat` tag (Primary — ~3 extra tokens per SFX):** The Phase 1 translation schema already includes an optional `sfx_cat` enum (`dialogue | impact | slash | motion | soft | mech | horror`). Because the model reads the Korean onomatopoeia in scene context (*쾅* → `impact`, *휘익/스윽* → `motion`, *두근/살짝* → `soft`, *챙/찌릿* → `slash`, *덜컹/삐빅* → `mech`, *스르륵/섬뜩* → `horror`), mood classification happens in the same request.
+2. **Offline Korean & English Keyword / Stem Dictionary (Fallback):** When re-typesetting English chapters or working offline without AI translation, match normalized stems (`BOOM/CRASH/SLAM/THUD` → `impact`, `WHOOSH/SWISH/WIPE/WAFT` → `motion`, `SHING/SLASH/ZAP/CRACK` → `slash`, `SMILE/TAP/PAT/SIGH` → `soft`, `CLICK/BEEP/CLANG` → `mech`, `CREAK/GROWL/DRIP/SHIVER` → `horror`, plus matching Hangul onomatopoeia stems).
+3. **CTD Mask Visual Tie-Breakers:** For ambiguous words (such as *THUMP*, which can be a quiet heartbeat or a heavy door slam), inspect two cheap OpenCV measurements from the pre-inpaint SFX mask:
+   - **Stroke weight & relative panel area:** Thick, high-fill strokes covering a large share of panel width bias toward `impact` / `motion`; thin, compact strokes bias toward `soft`.
+   - **Contour jaggedness (perimeter-to-area ratio):** Rough, spiky contours bias toward `horror` / `slash`; smooth rounded strokes bias toward `soft`.
+
+Every auto-selected font remains editable via a compact category/font dropdown on each SFX bubble card.
 
 ### 8.4 Verification gate (`tests/test_sfx.py`, synthetic fixtures)
 
 - Sampler on known fills, a two-stop gradient, a 4 px outline and rotations of -15, +20 and 2 degrees: fill within +/-10 RGB, outline detected, tilt within +/-2 degrees, 2 degrees snapped to 0.
-- Classification: `BOOM` goes to `impact`, `WHOOSH` to `motion`, `SMILE` to `soft`, `SLASH` to `slash`, `CLICK` to `mech`, `CREAK` to `horror` (plus Korean stems); unassigned roles fall back to the default.
+- Classification (when 8.3 is implemented): `BOOM` / *쾅* goes to `impact`, `WHOOSH` / *휘익* to `motion`, `SMILE` / *두근* to `soft`, `SLASH` / *챙* to `slash`, `CLICK` / *삐빅* to `mech`, `CREAK` / *스르륵* to `horror`; LLM `sfx_cat` overrides the offline dictionary; visual tie-breakers separate thick/large vs. thin/small masks on ambiguous tokens (`THUMP`); unassigned roles fall back cleanly to `sfx_font_map.default`.
 - Rotated, outlined, shadowed text never crashes or clips at page edges; Floating mode leaves the original SFX pixels unchanged.
 - Backup/Restore preserves `sfx_cat`, `sfx_style` and `clean_mode`.
 
@@ -255,7 +278,7 @@ A six-role map (`impact`, `slash`, `motion`, `soft`, `mech`, `horror`) lets user
 
 1. **Default translation provider:** Gemini, with OpenAI-compatible (Ollama / LM Studio) selectable beside it in the same dropdown. Both ship in Phase 1.
 2. **Inpainting v1:** LaMa alone. It handles most art-backed SFX well, and adding MI-GAN later is one extra `MODEL_SPECS` entry.
-3. **Six-role SFX font map:** stays in Later. Phase 3 ships sampled colour, outline and tilt, Floating mode and one default SFX font.
+3. **Six-role SFX font map:** stays in Later. Phase 3 ships sampled colour, outline and tilt, Floating mode and one default SFX font; Section 8.3 captures the full six-role font recommendations and 3-signal auto-selection design for when it is added.
 4. **Real-page visual testing:** keep a local, gitignored `local_samples/` folder (add it to `.gitignore`) used by hand and outside CI. CI stays 100% synthetic.
 
 ## 12. Still Open
