@@ -307,7 +307,14 @@ def _lama_letterbox_inpaint(image_bgr, mask_uint8, size=512, strength=1.0):
         return None
 
     result = out[0].transpose(1, 2, 0)  # [size, size, 3] RGB
-    if float(np.max(result)) <= 1.5 and float(np.min(result)) >= -0.1:
+    unmasked = mask_canvas < 0.5
+    inp_mean = float(canvas[unmasked].mean()) if unmasked.any() else float(canvas.mean())
+    out_mean = float(result[unmasked].mean()) if unmasked.any() else float(result.mean())
+    if (
+        float(np.max(result)) <= 1.5
+        and float(np.min(result)) >= -0.1
+        and (inp_mean < 1e-6 or out_mean < inp_mean * 16.0)
+    ):
         result = result * 255.0
     result = np.clip(result, 0.0, 255.0)
     result = result[y0:y0 + new_h, x0:x0 + new_w]
