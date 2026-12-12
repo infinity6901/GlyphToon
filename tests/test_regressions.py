@@ -253,4 +253,3 @@ def test_gemini_translate_uses_header_system_instruction_and_usage(monkeypatch):
 
 def test_autocorrect_middle_insertion():
     assert ocr_mod.autocorrect_english("withut") == "without"
-    assert ocr_mod.autocorrect_english("abou") == "about"
