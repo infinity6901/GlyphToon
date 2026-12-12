@@ -1,0 +1,293 @@
+name: GlyphToon QA + Build
+
+# Stages (same idea as a mobile-app pipeline):
+#   Plan -> Gate 1: lint + unit tests -> Package apps (Win/Mac/Linux) -> Stage 2: packaged-app smoke tests
+#        -> QA + failure report -> Publish GitHub Release
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      build_apps:
+        description: "Also build the packaged apps (Windows, macOS, Linux)"
+        type: boolean
+        default: true
+      run_smoke_tests:
+        description: "Run Stage 2 smoke tests on the packaged apps"
+        type: boolean
+        default: true
+      smoke_cycles:
+        description: "Repeat count for open / scan / render / save cycles"
+        type: number
+        default: 3
+      strict_lint:
+        description: "Fail the run when the linter reports problems"
+        type: boolean
+        default: false
+      publish_release:
+        description: "Publish a GitHub Release with the apps"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Release tag (empty = glyphtoon-v<version>-<short sha>)"
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark the GitHub Release as a pre-release"
+        type: boolean
+        default: false
+
+concurrency:
+  group: qa-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # ------------------------------------------------------------------ Plan
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.p.outputs.version }}
+      tag: ${{ steps.p.outputs.tag }}
+      build_apps: ${{ steps.p.outputs.build_apps }}
+      run_smoke: ${{ steps.p.outputs.run_smoke }}
+      cycles: ${{ steps.p.outputs.cycles }}
+      strict_lint: ${{ steps.p.outputs.strict_lint }}
+      publish: ${{ steps.p.outputs.publish }}
+      prerelease: ${{ steps.p.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_BUILD: ${{ inputs.build_apps }}
+          IN_SMOKE: ${{ inputs.run_smoke_tests }}
+          IN_CYCLES: ${{ inputs.smoke_cycles }}
+          IN_STRICT: ${{ inputs.strict_lint }}
+          IN_PUBLISH: ${{ inputs.publish_release }}
+          IN_TAG: ${{ inputs.release_tag }}
+          IN_PRE: ${{ inputs.prerelease }}
+        run: |
+          VERSION=$(grep -oP '^APP_VERSION\s*=\s*"\K[^"]+' glyphtoon.py || echo "0")
+          SHORT=$(git rev-parse --short HEAD)
+          build=true; smoke=true; cycles=3; strict=false; publish=false; pre=false; tag=""
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            build=$IN_BUILD; smoke=$IN_SMOKE; cycles=${IN_CYCLES%.*}; strict=$IN_STRICT
+            publish=$IN_PUBLISH; pre=$IN_PRE; tag=$IN_TAG
+          elif [ "$EVENT" = "pull_request" ]; then
+            cycles=2
+          elif [ "$REF_TYPE" = "tag" ]; then
+            publish=true; tag=$REF_NAME
+          fi
+          [ -z "$tag" ] && tag="glyphtoon-v${VERSION}-${SHORT}"
+          # publishing needs the apps
+          if [ "$publish" = "true" ]; then build=true; fi
+          # smoke tests need the apps
+          if [ "$build" != "true" ]; then smoke=false; fi
+          {
+            echo "version=$VERSION"; echo "tag=$tag"; echo "build_apps=$build"; echo "run_smoke=$smoke"
+            echo "cycles=${cycles:-3}"; echo "strict_lint=$strict"; echo "publish=$publish"; echo "prerelease=$pre"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Plan"
+            echo "| | |"; echo "|---|---|"
+            echo "| Version | $VERSION |"; echo "| Build apps | $build |"; echo "| Smoke tests | $smoke ($cycles cycles) |"
+            echo "| Strict lint | $strict |"; echo "| Publish release | $publish ($tag, pre-release: $pre) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------- Gate 1: lint + tests
+  gate1:
+    name: "Gate 1: lint + unit tests"
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest ruff
+      - name: Compile check
+        run: python -m py_compile glyphtoon.py scripts/smoke_test.py
+      - name: Lint - real errors (always fatal)
+        run: ruff check . --select E9,F63,F7,F82 --output-format=github
+      - name: Lint - full report
+        continue-on-error: ${{ needs.plan.outputs.strict_lint != 'true' }}
+        run: ruff check . --output-format=github
+      - name: Unit tests
+        run: pytest -q tests
+
+  # -------------------------------------------------------- Package apps
+  package:
+    name: "Package (${{ matrix.name }})"
+    needs: [plan, gate1]
+    if: needs.plan.outputs.build_apps == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows }
+          - { os: macos-latest, name: macos }
+          - { os: ubuntu-22.04, name: linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Linux GUI libraries (for the native window)
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.0 libgirepository1.0-dev libcairo2-dev pkg-config
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-desktop.txt pyinstaller
+      - name: Build app
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --windowed --name GlyphToon \
+            --collect-all rapidocr_onnxruntime \
+            --collect-all wordninja \
+            --hidden-import webview \
+            glyphtoon.py
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p release
+          cd dist
+          if [ "${{ matrix.name }}" = "windows" ]; then
+            7z a ../release/GlyphToon-windows.zip GlyphToon
+          elif [ "${{ matrix.name }}" = "macos" ]; then
+            ditto -c -k --keepParent GlyphToon.app ../release/GlyphToon-macos.zip
+          else
+            tar -czf ../release/GlyphToon-linux.tar.gz GlyphToon
+          fi
+      # Windows: upload the folder itself, so the download is zip -> GlyphToon folder -> GlyphToon.exe
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'windows'
+        with:
+          name: GlyphToon-windows
+          path: dist/GlyphToon
+      # macOS / Linux: upload the archive, because artifact zips drop the executable permission
+      - uses: actions/upload-artifact@v4
+        if: matrix.name != 'windows'
+        with:
+          name: GlyphToon-${{ matrix.name }}
+          path: release/*
+      # Single-file downloads for the Release page (and for the smoke tests)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: release/*
+
+  # ----------------------------------------------- Stage 2: smoke tests
+  smoke:
+    name: "Stage 2: smoke (${{ matrix.name }})"
+    needs: [plan, package]
+    if: needs.plan.outputs.run_smoke == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows }
+          - { os: macos-latest, name: macos }
+          - { os: ubuntu-22.04, name: linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: pkg
+      - name: Unpack the packaged app
+        shell: bash
+        run: |
+          cd pkg
+          if [ "${{ matrix.name }}" = "windows" ]; then 7z x GlyphToon-windows.zip -o. >/dev/null
+          elif [ "${{ matrix.name }}" = "macos" ]; then ditto -x -k GlyphToon-macos.zip .
+          else tar -xzf GlyphToon-linux.tar.gz; fi
+      - name: Smoke test the packaged app
+        shell: bash
+        run: |
+          case "${{ matrix.name }}" in
+            windows) EXE="pkg/GlyphToon/GlyphToon.exe" ;;
+            macos)   EXE="pkg/GlyphToon.app/Contents/MacOS/GlyphToon" ;;
+            *)       EXE="pkg/GlyphToon/GlyphToon" ;;
+          esac
+          chmod +x "$EXE" || true
+          python scripts/smoke_test.py --exe "$EXE" --cycles "${{ needs.plan.outputs.cycles }}"
+
+  # ------------------------------------------------ QA + failure report
+  qa:
+    name: QA + failure report
+    needs: [plan, gate1, package, smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarise
+        shell: bash
+        env:
+          GATE1: ${{ needs.gate1.result }}
+          PACKAGE: ${{ needs.package.result }}
+          SMOKE: ${{ needs.smoke.result }}
+        run: |
+          {
+            echo "### QA report"
+            echo "| Stage | Result |"; echo "|---|---|"
+            echo "| Gate 1: lint + unit tests | $GATE1 |"
+            echo "| Package apps | $PACKAGE |"
+            echo "| Stage 2: smoke tests | $SMOKE |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          fail=0
+          for r in "$GATE1" "$PACKAGE" "$SMOKE"; do
+            case "$r" in failure|cancelled) fail=1 ;; esac
+          done
+          if [ $fail = 1 ]; then
+            echo "::error::One or more stages failed. See the summary table above and the failed job's log."
+            exit 1
+          fi
+
+  # ------------------------------------------------ Publish GitHub Release
+  publish:
+    name: Publish GitHub Release
+    needs: [plan, qa]
+    if: needs.plan.outputs.publish == 'true' && needs.qa.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: GlyphToon ${{ needs.plan.outputs.version }}
+          prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
+          files: artifacts/*
+          generate_release_notes: true
+          target_commitish: ${{ github.sha }}
