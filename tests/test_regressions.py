@@ -266,3 +266,44 @@ def test_migan_engine_option_accepted_and_falls_back(font_path):
     out_rgb, _m, eng = clean_bubble(img, b, clean_mode="auto", engine="migan_onnx")
     assert out_rgb.shape == img.shape
     assert eng in ("migan_onnx", "lama_onnx", "opencv")
+def test_split_multiline_boxes_splits_two_lines():
+    # White bubble with two dark horizontal text bands separated by a clean white gap
+    img = np.full((400, 400, 3), 255, np.uint8)
+    img[218:242, 130:270] = 20
+    img[272:296, 140:260] = 20
+    parts = ocr_mod._split_multiline_boxes(img, (100, 200, 300, 320))
+    assert len(parts) == 2
+    assert parts[0][1] < parts[1][1]
+    assert parts[0][3] <= parts[1][1] + 10
+
+
+def test_is_noise_text_filters_line_art_glitches():
+    assert ocr_mod._is_noise_text("-")
+    assert ocr_mod._is_noise_text(".")
+    assert ocr_mod._is_noise_text("|")
+    assert not ocr_mod._is_noise_text("?!")
+    assert not ocr_mod._is_noise_text("!!")
+    assert not ocr_mod._is_noise_text("...")
+    assert not ocr_mod._is_noise_text("쾅")
+    assert not ocr_mod._is_noise_text("HI")
+
+
+def test_spiky_white_bubble_not_tagged_over_artwork():
+    # Dark purple background with a white interior bubble tightly framing text
+    img = np.full((240, 240, 3), (75, 40, 60), np.uint8)
+    img[45:195, 45:195] = 255
+    img[90:150, 75:165] = 20  # dark text inside bubble
+    blk = Block(id=0, box=(75, 90, 165, 150), text="말도 안 되는 소리", line_h=28.0, lines=[])
+    ocr_mod.analyze_block(img, blk)
+    assert blk.flat is True
+    assert blk.auto is True
+
+
+def test_sfx_expanded_and_elongated_matching():
+    assert sfx_mod.classify_sfx("쾅쾅!!") == "impact"
+    assert sfx_mod.classify_sfx("두근두근") == "soft"
+    assert sfx_mod.classify_sfx("쿠우웅") == "impact"
+    assert sfx_mod.classify_sfx("서걱") == "slash"
+    assert sfx_mod.classify_sfx("BOOOOM!") == "impact"
+    assert sfx_mod.classify_sfx("WHOOOOSH") == "motion"
+    assert sfx_mod.classify_sfx("말도 안 되는 소리") == "dialogue"

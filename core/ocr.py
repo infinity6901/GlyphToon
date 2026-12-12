@@ -150,6 +150,91 @@ def _get_manga_ocr(device_pref=None):
         return _ocr_cache[key]
 
 
+def _split_multiline_boxes(crop, box):
+    """If a detected box contains multiple stacked horizontal text lines, split it
+    into individual single-line boxes using row ink projection so single-line
+    recognizers (PP-OCRv4/v5) do not garble or drop lines."""
+    x0, y0, x1, y1 = box
+    bh, bw = y1 - y0, x1 - x0
+    if bh < 34 or bw < 16:
+        return [box]
+    sub = crop[y0:y1, x0:x1]
+    if sub.size == 0:
+        return [box]
+    # Estimate local background from border pixels of the crop
+    edge = np.concatenate([sub[0], sub[-1], sub[:, 0], sub[:, -1]], axis=0)
+    bg = np.median(edge.astype(np.int16), axis=0)
+    diff = np.abs(sub.astype(np.int16) - bg).max(axis=2)
+    row_ink = (diff > 42).sum(axis=1)
+    # A row is "ink" if it has at least 2px (or 1.5% of width) differing from bg
+    min_row_px = max(2, int(bw * 0.015))
+    has_ink = row_ink >= min_row_px
+    # Find contiguous vertical ink bands
+    bands = []
+    in_band = False
+    start = 0
+    for r, v in enumerate(has_ink):
+        if v and not in_band:
+            start = r
+            in_band = True
+        elif not v and in_band:
+            if r - start >= 6:
+                bands.append([start, r])
+            in_band = False
+    if in_band and bh - start >= 6:
+        bands.append([start, bh])
+    if len(bands) <= 1:
+        return [box]
+    # Merge tiny vertical gaps (e.g. Hangul jamo or accents separated by 1-3 px)
+    merged = [bands[0]]
+    for b0, b1 in bands[1:]:
+        prev_h = merged[-1][1] - merged[-1][0]
+        gap = b0 - merged[-1][1]
+        if gap <= max(3, int(0.14 * min(prev_h, b1 - b0))):
+            merged[-1][1] = b1
+        else:
+            merged.append([b0, b1])
+    if len(merged) <= 1:
+        return [box]
+    out = []
+    H, W = crop.shape[:2]
+    for b0, b1 in merged:
+        lh = b1 - b0
+        if lh < 8:
+            continue
+        py = max(2, min(8, int(0.15 * lh)))
+        ny0 = max(0, y0 + b0 - py)
+        ny1 = min(H, y0 + b1 + py)
+        # Tighten horizontal bounds to the ink in this line
+        line_diff = diff[b0:b1]
+        col_ink = np.where((line_diff > 42).any(axis=0))[0]
+        if len(col_ink) >= 4:
+            px = max(3, min(12, int(0.22 * lh)))
+            nx0 = max(0, x0 + int(col_ink[0]) - px)
+            nx1 = min(W, x0 + int(col_ink[-1]) + 1 + px)
+        else:
+            nx0, nx1 = x0, x1
+        if nx1 - nx0 >= 10 and ny1 - ny0 >= 8:
+            out.append((nx0, ny0, nx1, ny1))
+    return out if len(out) >= 2 else [box]
+
+
+def _is_noise_text(text):
+    """Filter out single-punctuation / line-art false positives (e.g. '-', '.', '|')
+    while preserving real comic punctuation bubbles like '?!', '!!', '...'."""
+    t = str(text or "").strip()
+    if not t:
+        return True
+    # Keep if it has any letter, digit, Hangul, Kana, or CJK character
+    for ch in t:
+        if ch.isalnum():
+            return False
+    # Pure punctuation: keep only expressive multi-char comic punctuation
+    if len(t) >= 2 and all(ch in "!?…." for ch in t):
+        return False
+    return True
+
+
 def _ctd_detect_boxes(crop, cfg=None):
     """Run Comic-Text-Detector ONNX on a crop and return [(x0, y0, x1, y1), ...] text line boxes."""
     cfg = cfg or load_app_settings()
@@ -171,15 +256,17 @@ def _ctd_detect_boxes(crop, cfg=None):
     boxes = []
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
-        if w < 4 or h < 3:
+        if w < 6 or h < 5:
             continue
-        pad_y = max(3, int(0.45 * h))
-        pad_x = max(5, int(0.65 * h))
+        pad_y = max(2, min(14, int(0.18 * h)))
+        pad_x = max(3, min(18, int(0.25 * h)))
         x0 = max(0, int((x - pad_x) / scale))
         y0 = max(0, int((y - pad_y) / scale))
         x1 = min(W, int((x + w + pad_x) / scale))
         y1 = min(H, int((y + h + pad_y) / scale))
-        boxes.append((x0, y0, x1, y1))
+        if x1 - x0 < 12 or y1 - y0 < 10:
+            continue
+        boxes.extend(_split_multiline_boxes(crop, (x0, y0, x1, y1)))
     boxes.sort(key=lambda b: (b[1], b[0]))
     return boxes
 
@@ -312,14 +399,16 @@ def detect_lines(img, cfg=None):
     rapid_ocr = get_ocr(rec_mode if use_rapid_rec else "rapidocr_v4")
 
     H, W = img.shape[:2]
-    TILE, OVL = min(1100, max(900, int(W * 1.4))), 200
+    TILE, OVL = min(1400, max(1000, int(W * 1.5))), 360
     lines = []
 
     def add_line(x0, y0, x1, y1, text, score, lo, hi):
         text = str(text).strip()
-        if not text or score < min_score:
+        if not text or score < min_score or _is_noise_text(text):
             return
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+        if x1 - x0 < 10 or y1 - y0 < 8:
+            return
         if y0 < lo or y1 > hi:
             return
         # Deduplicate overlapping detections from adjacent tiles by IoU, keeping higher score
@@ -409,6 +498,47 @@ def detect_lines(img, cfg=None):
         if do_autocorrect:
             l.text = autocorrect_english(l.text)
     return lines
+
+
+def ocr_region(img, box, cfg=None):
+    """Run the configured OCR recognizer on a user-drawn box (supports multi-line)."""
+    cfg = cfg or load_app_settings()
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = [int(v) for v in box]
+    x0, x1 = sorted((max(0, min(W, x0)), max(0, min(W, x1))))
+    y0, y1 = sorted((max(0, min(H, y0)), max(0, min(H, y1))))
+    if x1 - x0 < 8 or y1 - y0 < 6:
+        return "", 0.0
+    rec_mode = cfg.get("ocr_recognizer", "rapidocr_v4")
+    use_rapid_rec = rec_mode in ("rapidocr_v4", "ppocr_v5_en", "ppocr_v5_ko")
+    with _ocr_lock:
+        rapid_ocr = get_ocr(rec_mode) if use_rapid_rec else None
+        sub_boxes = _split_multiline_boxes(img, (x0, y0, x1, y1)) if use_rapid_rec else [(x0, y0, x1, y1)]
+        texts, scores = [], []
+        for bx0, by0, bx1, by1 in sub_boxes:
+            sub = img[by0:by1, bx0:bx1]
+            if sub.size == 0:
+                continue
+            txt, sc = _recognize_box_crop(sub, cfg, rapid_ocr)
+            txt = str(txt or "").strip()
+            if txt:
+                texts.append(txt)
+                scores.append(float(sc))
+        # Fallback: if splitting produced nothing, try full RapidOCR det+rec on the crop
+        if not texts and use_rapid_rec and rapid_ocr is not None:
+            res, _ = rapid_ocr(img[y0:y1, x0:x1])
+            for _poly, txt, sc in res or []:
+                txt = str(txt or "").strip()
+                if txt:
+                    texts.append(txt)
+                    scores.append(float(sc))
+    joined = " ".join(texts).strip()
+    if joined and cfg.get("ocr_clean_text", True) and rec_mode not in ("ppocr_v5_ko", "manga_ocr"):
+        joined = clean_ocr_text(joined)
+    if joined and cfg.get("ocr_autocorrect", False) and rec_mode not in ("ppocr_v5_ko", "manga_ocr"):
+        joined = autocorrect_english(joined)
+    avg_sc = sum(scores) / len(scores) if scores else 0.0
+    return joined, avg_sc
 
 
 # ----------------------------------------------------------------------------
@@ -1038,8 +1168,10 @@ def analyze_block(img, blk):
     """Work out the background, text colour, free space and erase mask for a block."""
     H, W = img.shape[:2]
     x0, y0, x1, y1 = blk.box
+    cfg = load_app_settings()
+    flat_thresh = float(cfg.get("inpaint_flat_thresh", 0.85))
     lh = blk.line_h
-    pad = int(max(8, 0.6 * lh))
+    pad = int(max(8, min(22, 0.4 * lh)))
     X0, Y0 = max(0, x0 - pad), max(0, y0 - pad)
     X1, Y1 = min(W, x1 + pad), min(H, y1 + pad)
     roi = img[Y0:Y1, X0:X1]
@@ -1050,14 +1182,21 @@ def analyze_block(img, blk):
     for l in blk.lines:
         a, b, c, d = l.box
         cv2.rectangle(tm, (a - X0 - 3, b - Y0 - 3), (c - X0 + 3, d - Y0 + 3), 255, -1)
+    if not blk.lines:
+        cv2.rectangle(tm, (x0 - X0 - 3, y0 - Y0 - 3), (x1 - X0 + 3, y1 - Y0 + 3), 255, -1)
 
-    ring = roi[tm == 0]
+    # Sample a tight ring right around the text (avoids spilling past spiky bubble borders)
+    ring_pad = max(5, min(12, int(0.25 * lh)))
+    near = cv2.dilate(tm, np.ones((ring_pad * 2 + 1, ring_pad * 2 + 1), np.uint8), iterations=1)
+    ring = roi[(near > 0) & (tm == 0)]
+    if len(ring) < 40:
+        ring = roi[tm == 0]
     if len(ring) < 40:
         blk.flat = False
         ring = roi.reshape(-1, 3)
     bg = np.median(ring, axis=0)
     d_ring = np.abs(ring.astype(np.int16) - bg).max(axis=1)
-    blk.flat = bool((d_ring < 28).mean() >= 0.85) and len(ring) >= 40
+    blk.flat = bool((d_ring < 28).mean() >= flat_thresh) and len(ring) >= 40
     bg_rgb = tuple(int(v) for v in bg[::-1])
     blk.bg = bg_rgb
     bg_lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]

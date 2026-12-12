@@ -14,21 +14,82 @@ SFX_MODES = ("auto", "action", "soft")
 DEFAULT_SFX_CAT = "dialogue"
 
 _EN_SFX = {
+    # impact
     "BOOM": "impact", "KABOOM": "impact", "BAM": "impact", "CRASH": "impact",
     "SLAM": "impact", "THUD": "impact", "POW": "impact", "KERPOW": "impact",
+    "BANG": "impact", "SMASH": "impact", "WHAM": "impact", "THUMP": "impact",
+    "RUMBLE": "impact", "STOMP": "impact", "CLASH": "impact", "CRUNCH": "impact",
+    "BONK": "impact", "THWACK": "impact", "PUNCH": "impact", "EXPLODE": "impact",
+    # slash
     "SHING": "slash", "SLASH": "slash", "ZAP": "slash", "SNAP": "slash",
-    "CRACK": "slash", "CHOP": "slash", "SLICE": "slash",
+    "CRACK": "slash", "CHOP": "slash", "SLICE": "slash", "SWISH": "slash",
+    "SLICK": "slash", "RIP": "slash", "TEAR": "slash", "PIERCE": "slash",
+    "STAB": "slash", "CLANG": "slash", "SHINK": "slash", "ZING": "slash",
+    # motion
     "WHOOSH": "motion", "SWOOSH": "motion", "WIPE": "motion", "WAFT": "motion",
-    "DASH": "motion", "WHOOPS": "motion",
+    "DASH": "motion", "WHOOPS": "motion", "ZOOM": "motion", "WOOSH": "motion",
+    "FWIP": "motion", "FWOOSH": "motion", "FLAP": "motion", "RUSTLE": "motion",
+    "STEP": "motion", "SLIDE": "motion", "SHIFT": "motion", "FLICK": "motion",
+    "FLIP": "motion", "SPIN": "motion", "ZIP": "motion", "SWAY": "motion",
+    # soft
     "SMILE": "soft", "PAT": "soft", "BLUSH": "soft", "TAP": "soft", "SIGH": "soft",
-    "CLICK": "mech", "BEEP": "mech", "CLANG": "mech", "CLINK": "mech",
+    "BA-DUMP": "soft", "BADUMP": "soft", "THROB": "soft", "GLANCE": "soft",
+    "NOD": "soft", "GASP": "soft", "HUFF": "soft", "PANT": "soft", "SOB": "soft",
+    "SNIFF": "soft", "GIGGLE": "soft", "CHUCKLE": "soft", "HEH": "soft",
+    "FLINCH": "soft", "TWITCH": "soft", "BLINK": "soft", "SPARKLE": "soft",
+    "GRIP": "soft", "CLENCH": "soft", "HUG": "soft", "POKE": "soft",
+    # mech
+    "CLICK": "mech", "BEEP": "mech", "CLINK": "mech", "CLANK": "mech",
+    "RATTLE": "mech", "DING": "mech", "RING": "mech", "BUZZ": "mech",
+    "WHIRR": "mech", "TICK": "mech", "TOCK": "mech", "LOCK": "mech",
+    "KNOCK": "mech", "CREEK": "mech", "SQUEAK": "mech", "JINGLE": "mech",
+    # horror
     "CREAK": "horror", "GROWL": "horror", "DRIP": "horror", "SHIVER": "horror",
-    "SQUELCH": "horror",
+    "SQUELCH": "horror", "SHUDDER": "horror", "CHILL": "horror", "GLOOM": "horror",
+    "MENACING": "horror", "HISS": "horror", "SCRAPE": "horror", "OOZE": "horror",
 }
 _KO_SFX = {
-    "쾅": "impact", "휘익": "motion", "스윽": "motion", "두근": "soft",
-    "챙": "slash", "찌릿": "slash", "덜컹": "mech", "삐빅": "mech",
-    "스르륵": "horror", "섬뜩": "horror",
+    # impact
+    "쾅": "impact", "쿵": "impact", "쿠웅": "impact", "쿠우웅": "impact", "쿠과광": "impact", "콰아앙": "impact",
+    "쿠구궁": "impact", "우르릉": "impact", "콰앙": "impact", "콰광": "impact",
+    "퍼억": "impact", "퍽": "impact", "탁": "impact", "털썩": "impact",
+    "철퍼덕": "impact", "우당탕": "impact", "와장창": "impact", "쩌적": "impact",
+    "쩍": "impact", "두둥": "impact", "둥": "impact", "텅": "impact",
+    "딱": "impact", "짝": "impact", "찰싹": "impact", "투둑": "impact",
+    "쿵쾅": "impact", "우지끈": "impact", "바스락": "impact", "쿠당탕": "impact",
+    # slash
+    "챙": "slash", "찌릿": "slash", "서걱": "slash", "스각": "slash",
+    "치익": "slash", "파직": "slash", "쩌렁": "slash", "슈악": "slash",
+    "쉭": "slash", "확": "slash", "팍": "slash", "파악": "slash",
+    "쩍쩍": "slash", "찌이익": "slash", "스릉": "slash", "츠악": "slash",
+    "콰직": "slash", "카앙": "slash", "캉": "slash", "파앙": "slash",
+    # motion
+    "휘익": "motion", "휘이익": "motion", "스윽": "motion", "스으윽": "motion", "쓱": "motion", "휙": "motion", "화아악": "motion",
+    "슈욱": "motion", "슝": "motion", "후욱": "motion", "화악": "motion",
+    "펄럭": "motion", "팔랑": "motion", "사락": "motion", "사사삭": "motion",
+    "타닥": "motion", "타다닥": "motion", "저벅": "motion", "뚜벅": "motion",
+    "터벅": "motion", "성큼": "motion", "폴짝": "motion", "후다닥": "motion",
+    "스르르": "motion", "드르륵": "motion", "달칵": "motion", "척": "motion",
+    # soft
+    "두근": "soft", "콩닥": "soft", "화끈": "soft", "움찔": "soft",
+    "흠칫": "soft", "깜짝": "soft", "힐끗": "soft", "슬쩍": "soft",
+    "끄덕": "soft", "도리도리": "soft", "하아": "soft", "후우": "soft",
+    "흐흑": "soft", "훌쩍": "soft", "피식": "soft", "쿡쿡": "soft",
+    "키득": "soft", "반짝": "soft", "번쩍": "soft", "꼬옥": "soft",
+    "토닥": "soft", "쓰담": "soft", "꾸욱": "soft", "꾹": "soft",
+    "질끈": "soft", "부들": "soft", "바들": "soft", "소근": "soft",
+    "속닥": "soft", "중얼": "soft", "투덜": "soft", "머뭇": "soft",
+    "물끄러미": "soft", "빤히": "soft", "멍": "soft", "꿀꺽": "soft",
+    # mech
+    "덜컹": "mech", "삐빅": "mech", "딸깍": "mech", "찰칵": "mech",
+    "띠링": "mech", "딩동": "mech", "지잉": "mech", "위잉": "mech",
+    "철컥": "mech", "달그락": "mech", "똑똑": "mech", "끼익": "mech",
+    "삐그덕": "mech", "째깍": "mech", "달랑": "mech", "딸랑": "mech",
+    # horror
+    "스르륵": "horror", "섬뜩": "horror", "오싹": "horror", "싸늘": "horror",
+    "으르렁": "horror", "뚝뚝": "horror", "질척": "horror", "스산": "horror",
+    "우두둑": "horror", "끼이이익": "horror", "서늘": "horror", "소름": "horror",
+    "스으으": "horror", "그르릉": "horror",
 }
 
 DEFAULT_STYLE = {"fill": (0, 0, 0), "outline": (255, 255, 255),
@@ -51,15 +112,47 @@ def _norm_tokens(text):
     return "".join(keep).split()
 
 
+def _squash_repeats(tok):
+    """Collapse repeated characters or 1-2 char reduplications (e.g. BOOOOM -> BOOM, 쾅쾅 -> 쾅, 두근두근 -> 두근)."""
+    if not tok:
+        return []
+    cands = [tok]
+    # Collapse 3+ identical consecutive chars -> 2 and 1 (e.g. BOOOOM -> BOOM, 쿠우웅 -> 쿠웅)
+    import re as _re
+    s2 = _re.sub(r"(.)\1{2,}", r"\1\1", tok)
+    s1 = _re.sub(r"(.)\1+", r"\1", tok)
+    for s in (s2, s1):
+        if s not in cands:
+            cands.append(s)
+    # Handle exact reduplication (ABAB -> AB, AA -> A)
+    for base in list(cands):
+        n = len(base)
+        if n >= 2 and n % 2 == 0 and base[:n // 2] == base[n // 2:]:
+            half = base[:n // 2]
+            if half not in cands:
+                cands.append(half)
+    return cands
+
+
 def classify_sfx(text, llm_tag=None):
     """Return "dialogue" or one of SFX_ROLES. A valid LLM tag wins."""
     if llm_tag is not None and (llm_tag in SFX_ROLES or llm_tag == DEFAULT_SFX_CAT):
         return llm_tag
-    for tok in _norm_tokens(text):
-        if tok in _EN_SFX:
-            return _EN_SFX[tok]
-        if tok in _KO_SFX:
-            return _KO_SFX[tok]
+    toks = _norm_tokens(text)
+    if not toks:
+        return DEFAULT_SFX_CAT
+    for tok in toks:
+        for cand in _squash_repeats(tok):
+            if cand in _EN_SFX:
+                return _EN_SFX[cand]
+            if cand in _KO_SFX:
+                return _KO_SFX[cand]
+    # Short standalone Korean SFX with minor OCR suffix/elongation (only when whole text is short <= 6 chars)
+    joined = "".join(toks)
+    if len(toks) <= 2 and len(joined) <= 6:
+        for stem, role in _KO_SFX.items():
+            if len(stem) >= 2 and stem in joined:
+                return role
     return DEFAULT_SFX_CAT
 
 

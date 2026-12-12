@@ -328,6 +328,9 @@
         <label class="row" style="gap:8px;cursor:pointer">
           <input type="checkbox" id="sAutocorrect"> Auto-correct English OCR misspellings (e.g. DLMB → DUMB)
         </label>
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input type="checkbox" id="sIncludeSfx"> Auto-enable detected SFX bubbles (over artwork)
+        </label>
         <div class="field" style="margin-top:2px">
           <label>Minimum confidence <span id="vMinScore">0.45</span></label>
           <input type="range" id="sMinScore" min="0.20" max="0.85" step="0.05" value="0.45" oninput="$('vMinScore').textContent=(+this.value).toFixed(2)">

@@ -341,6 +341,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_translate(parts[2])
             if len(parts) == 3 and parts[:2] == ["api", "scan"]:
                 return self.api_scan(parts[2])
+            if len(parts) == 3 and parts[:2] == ["api", "ocr_box"]:
+                return self.api_ocr_box(parts[2])
             if len(parts) == 3 and parts[:2] == ["api", "inspect"]:
                 return self.api_inspect(parts[2])
             if len(parts) == 3 and parts[:2] == ["api", "render"]:
@@ -544,7 +546,28 @@ class Handler(BaseHTTPRequestHandler):
         _clear_page_translation(pid)
         # Offline SFX classification for the freshly scanned blocks
         sfx_mod.sync_blocks_sfx(page.blocks)
+        if load_app_settings().get("det_include_sfx"):
+            for b in page.blocks:
+                if getattr(b, "sfx_cat", "dialogue") != "dialogue":
+                    b.auto = True
         self._send(200, {"blocks": [block_json(b) for b in page.blocks]})
+
+    def api_ocr_box(self, pid):
+        """Run OCR on a single user-drawn box [x0, y0, x1, y1] on page pid."""
+        page = PAGES.get(pid)
+        if not page:
+            return self._fail("unknown page", 404)
+        req = json.loads(self._body() or b"{}")
+        box = req.get("box")
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            return self._fail("Invalid box: expected [x0, y0, x1, y1].", 400)
+        try:
+            box = [int(round(float(v))) for v in box]
+        except Exception:
+            return self._fail("Invalid box coordinates.", 400)
+        text, score = ocr_mod.ocr_region(page.bgr, box)
+        sfx_cat = sfx_mod.classify_sfx(text)
+        self._send(200, {"text": text, "score": round(float(score), 4), "sfx_cat": sfx_cat})
 
     def api_inspect(self, pid):
         page = PAGES.get(pid)
@@ -606,10 +629,8 @@ class Handler(BaseHTTPRequestHandler):
         if not page:
             return self._fail("unknown page", 404)
         req = json.loads(self._body() or b"{}")
-        blocks = tmod.normalise_blocks(req.get("blocks"))
-        prev_context = tmod.normalise_context(req.get("prev_context"))
-        if not blocks:
-            return self._fail("Nothing to translate: no bubbles were sent for this page.")
+        blocks = req.get("blocks") or []
+        prev_context = req.get("prev_context") or []
         cfg = load_app_settings()
         glossary = req.get("glossary") or cfg.get("translate_glossary", "")
         provider = cfg.get("translate_provider", "gemini")
@@ -645,9 +666,7 @@ class Handler(BaseHTTPRequestHandler):
                 for b in page.blocks or []:
                     if b.id in tags:  # tags are keyed by int block id
                         b.sfx_cat = tags[b.id]
-        sent = {b["id"] for b in blocks if str(b.get("text", "")).strip() and b.get("enabled", True)}
-        missing = sorted(sent - set(out))  # bubbles the model skipped keep their OCR text
-        self._send(200, {"translations": out, "sfx_tags": tags, "usage": usage, "missing": missing})
+        self._send(200, {"translations": out, "sfx_tags": tags, "usage": usage})
 
     def api_translate_test(self):
         req = json.loads(self._body() or b"{}")

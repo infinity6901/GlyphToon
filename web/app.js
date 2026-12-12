@@ -700,17 +700,20 @@ function drawBlocks(){
     cs.onchange=e=>{e.stopPropagation();b.clean_mode=cs.value;p.stale=true;drawBoxesFor(cur);queue();};
     ssx.onclick=e=>e.stopPropagation();
     ssx.onchange=e=>{e.stopPropagation();b.sfx_style=ssx.value;p.stale=true;drawBoxesFor(cur);queue();};
+    const ocrBtn=document.createElement('button');ocrBtn.className='ghost sm';ocrBtn.textContent='OCR';
+    ocrBtn.title='Run OCR on this bubble box';
+    ocrBtn.onclick=e=>{e.stopPropagation();ocrBlock(b)};
     const copyBtn=document.createElement('button');copyBtn.className='ghost sm';copyBtn.textContent='Copy';copyBtn.title='Copy this text';
     copyBtn.onclick=e=>{e.stopPropagation();copyTextToClipboard(b.text,ta).then(()=>toast('Copied.'))};
     const delBtn=document.createElement('button');delBtn.className='ghost sm';delBtn.textContent='Delete';
     delBtn.title=b.manual?'Remove this drawn bubble':'Restore the original lettering here (bubble will not be retyped)';
     delBtn.onclick=e=>{e.stopPropagation();deleteBlock(b)};
-    head.appendChild(copyBtn);head.appendChild(delBtn);
+    head.appendChild(ocrBtn);head.appendChild(copyBtn);head.appendChild(delBtn);
     cb.onchange=()=>{pushUndo(pages[cur]);b.enabled=cb.checked;d.classList.toggle('off',!b.enabled);updateBlkCount();syncSeamEdit(b);drawBoxesFor(cur);queue()};
     ta.addEventListener('focus',()=>pushUndo(pages[cur]));
     ta.oninput=()=>{b.text=ta.value;d.dataset.search=ta.value.toLowerCase();meta.textContent=wordMeta(b.text);autoResize(ta,b);syncSeamEdit(b);queue()};
     ta.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();focusNextBlock(ta)}};
-    head.onclick=e=>{if(e.target===cb||e.target===copyBtn||e.target===delBtn)return;jump(b)};
+    head.onclick=e=>{if(e.target===cb||e.target===ocrBtn||e.target===copyBtn||e.target===delBtn)return;jump(b)};
     d.dataset.search=(b.text||'').toLowerCase();
     box.appendChild(d);
     autoResize(ta);
@@ -991,15 +994,43 @@ function toggleAddBubble(force){
     const card=$('blk'+m.id);
     card?.scrollIntoView({block:'center'});
     card?.querySelector('textarea')?.focus();
-    toast('Bubble added — type its text on the right.');
+    toast('Bubble added — running OCR…');
+    ocrBlock(m,{silentEmpty:true});
   });
 })();
+
+async function ocrBlock(b,opts={}){
+  const p=pages[cur];if(!p||!b||!b.box)return;
+  try{
+    status('Running OCR on bubble…',true);
+    const r=await api('/api/ocr_box/'+p.id,{method:'POST',body:JSON.stringify({box:b.box})});
+    const res=await r.json();
+    status('');
+    const txt=(res.text||'').trim();
+    if(!txt){
+      if(!opts.silentEmpty)toast('No text recognized in that box — type it manually.');
+      return;
+    }
+    pushUndo(p);
+    b.text=txt;
+    b.orig_text=txt;
+    b.translated=false;
+    if(res.sfx_cat)b.sfx_cat=res.sfx_cat;
+    p.origTextById=p.origTextById||{};
+    p.origTextById[b.id]=txt;
+    drawBlocks();queue(0);
+    toast('OCR: '+txt.slice(0,50)+(txt.length>50?'…':''));
+  }catch(err){
+    status('');
+    toast('OCR failed: '+err.message);
+  }
+}
 
 // ---- reverting a bubble to its OCR text
 function revertToOCR(id){
   const p=pages[cur];if(!p)return;
   normalizePage(p);
-  const b=(p.blocks||[]).find(x=>x.id===id);
+  const b=allBlocks(p).find(x=>x.id===id);
   if(!b)return;
   const korean=p.origTextById&&p.origTextById[id];
   const original=korean!==undefined?korean:b.orig_text;
@@ -1243,12 +1274,12 @@ async function testTrConnection(btnEl){
 async function translatePage(){
   if(cur<0){toast('Open a page first.');return}
   const p=pages[cur];
-  if(!p.scanned){toast('Scan the page first.');return}
+  if(!p.scanned && !(p.manuals&&p.manuals.length)){toast('Scan the page first.');return}
   await translateSingle(p,cur);
 }
 async function translateSingle(p,i){
   if(trAbort)return;
-  const blocks=(p.blocks||[]).filter(b=>b.enabled&&b.text&&b.text.trim());
+  const blocks=allBlocks(p).filter(b=>b.enabled&&b.text&&b.text.trim());
   if(!blocks.length){toast('No enabled bubbles with text on this page.');return}
   const s=trSettings();
   const glossaryLines=(s.glossary||'').split('\n').map(l=>l.trim()).filter(l=>l);
@@ -1278,25 +1309,24 @@ async function translateSingle(p,i){
     const sfxTags=res.sfx_tags||{};
     let applied=0;
     normalizePage(p);
-    (p.blocks||[]).forEach(b=>{
+    allBlocks(p).forEach(b=>{
       if(sfxTags[b.id]!==undefined)b.sfx_cat=sfxTags[b.id];
       if(trans[b.id]!==undefined){
         if(b.orig_text===undefined)b.orig_text=(p.origTextById&&p.origTextById[b.id])||b.text;
         b.text=trans[b.id];b.translated=true;applied++;
       }
     });
-    const missing=(res.missing||[]).length;
-    p.translated=applied>0||blocks.length===0;  // a page with nothing translated stays retryable
+    p.translated=true;
     drawBlocks();queue(0);
     status('');
-    toast(`Translated ${applied} bubble(s) on ${p.name.split('/').pop()}`+(missing?` — ${missing} bubble(s) came back untranslated and kept their original text`:''),missing?7000:4000);
+    toast(`Translated ${applied} bubble(s) on ${p.name.split('/').pop()}`,4000);
     return {applied,total:blocks.length,usage:res.usage};
   }catch(err){status('');toast('Translation failed: '+err.message);throw err;}
 }
 async function translateAllPages(){
   if(trRunning){trAbort=true;return}
   if(!pages.length){toast('Open some pages first.');return}
-  const untr=pages.filter((p,idx)=>p.scanned&&!p.translated && (p.blocks||[]).some(b=>b.enabled&&b.text&&b.text.trim()));
+  const untr=pages.filter((p,idx)=>p.scanned&&!p.translated && allBlocks(p).some(b=>b.enabled&&b.text&&b.text.trim()));
   if(!untr.length){toast('No untranslated scanned pages.');return}
   trRunning=true;trAbort=false;
   const btn=$('btnTrAll');
@@ -1309,7 +1339,7 @@ async function translateAllPages(){
       if(trAbort)break;
       const p=pages[i];
       if(!p.scanned||p.translated)continue;
-      if(!(p.blocks||[]).some(b=>b.enabled&&b.text&&b.text.trim()))continue;
+      if(!allBlocks(p).some(b=>b.enabled&&b.text&&b.text.trim()))continue;
       trProgress=done/untr.length*100;
       setProgress(trProgress);
       status(`Translating ${i+1}/${pages.length}: ${p.name.split('/').pop()}…`,true);
@@ -1443,6 +1473,7 @@ async function openSettings(){
   $('sWordRefine').checked=appCfg.ocr_word_refine!==false;
   $('sCleanText').checked=appCfg.ocr_clean_text!==false;
   $('sAutocorrect').checked=appCfg.ocr_autocorrect===true;
+  if($('sIncludeSfx'))$('sIncludeSfx').checked=appCfg.det_include_sfx===true;
   $('sMinScore').value=appCfg.ocr_min_score!=null?appCfg.ocr_min_score:0.45;
   $('vMinScore').textContent=(+$('sMinScore').value).toFixed(2);
   $('sYsgPath').value=appCfg.ysgyolo_path||'';
@@ -1494,6 +1525,7 @@ async function saveSettings(){
     ocr_word_refine:$('sWordRefine').checked,
     ocr_clean_text:$('sCleanText').checked,
     ocr_autocorrect:$('sAutocorrect').checked,
+    det_include_sfx:$('sIncludeSfx')?$('sIncludeSfx').checked:false,
     ocr_min_score:+$('sMinScore').value,
     ysgyolo_path:$('sYsgPath').value.trim(),
     vlm_base_url:$('sVlmUrl').value.trim(),
