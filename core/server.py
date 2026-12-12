@@ -311,6 +311,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._is_local_request(mutating=True):
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                if 0 < n <= 65536:
+                    self.rfile.read(n)
+            except Exception:
+                pass
             return self._fail("Forbidden: cross-site or non-local request blocked.", 403)
         u = urlparse(self.path)
         parts = [p for p in u.path.split("/") if p]
