@@ -373,11 +373,21 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
     for b, text, on in combined:
         if not on:
             continue
-        res, (cx, cy, w_lim, h_lim) = _layout_for_block(b, text, settings)
+        # Sound effect? (offline dictionary, or the tag set by the
+        # translation LLM / a previous scan)
+        sfx_role = sfx_mod.classify_sfx(text, getattr(b, "sfx_cat", None) or None)
+        block_font_path = settings["font_path"]
+        block_settings = settings
+        if sfx_role in sfx_mod.SFX_ROLES:
+            resolved = sfx_mod.resolve_sfx_font(sfx_role, block_font_path)
+            if resolved and resolved != block_font_path:
+                block_font_path = resolved
+                block_settings = dict(settings, font_path=block_font_path)
+        res, (cx, cy, w_lim, h_lim) = _layout_for_block(b, text, block_settings)
         if res is None:
             continue
         px, sw, lines, lh = res
-        font = load_font(settings["font_path"], px)
+        font = load_font(block_font_path, px)
         if color_mode == "black":
             col = (0, 0, 0)
         elif color_mode == "white":
@@ -386,10 +396,6 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
             col = custom
         else:
             col = b.color
-
-        # Sound effect? (offline dictionary, or the tag set by the
-        # translation LLM / a previous scan)
-        sfx_role = sfx_mod.classify_sfx(text, getattr(b, "sfx_cat", None) or None)
 
         # Floating mode: draw text beside the bubble instead of erasing it.
         if getattr(b, "clean_mode", "auto") == "floating":

@@ -404,3 +404,146 @@ def paste_sfx(page_img, image, center, shadow=False):
         sh_img.putalpha(sh_alpha)
         _paste_clamped(page_img, sh_img, x + 3, y + 3)
     _paste_clamped(page_img, image, x, y)
+# ----------------------------------------------------------------------------
+# Automatic SFX font selection (fonts/sfx/ + keyword matching)
+# ----------------------------------------------------------------------------
+
+_SFX_FONT_KEYWORDS = {
+    "horror": ("beelzebrush", "horror", "creepy", "terror", "eerie", "scratch", "haunt", "dread", "zombie", "monster"),
+    "mech": ("mecheffects", "mech", "cyber", "robot", "tech", "pixel", "digital", "metal", "sci", "future"),
+    "slash": ("brushzerker", "slash", "blade", "katana", "sharp", "cut", "slice", "brush", "shing", "sword"),
+    "impact": ("mightmakesright", "impact", "boom", "smash", "heavy", "kaboom", "bang", "crash", "slam", "biffbamboom"),
+    "motion": ("blambastic", "motion", "speed", "whoosh", "zoom", "dash", "fast", "action", "swoosh", "whip"),
+    "soft": ("biffbamboom", "soft", "hand", "cute", "whisper", "sketch", "gentle", "light", "heart", "blush"),
+}
+
+
+def _norm_font_key(path):
+    import os as _os
+    import re as _re
+    base = _os.path.splitext(_os.path.basename(str(path)))[0].lower()
+    return _re.sub(r"[^a-z0-9]+", "", base)
+
+
+def _unpack_sfx_zips(sfx_dir):
+    import os as _os
+    import re as _re
+    import zipfile as _zipfile
+    if not _os.path.isdir(sfx_dir):
+        return
+    for entry in sorted(_os.listdir(sfx_dir)):
+        if not entry.lower().endswith(".zip"):
+            continue
+        zpath = _os.path.join(sfx_dir, entry)
+        if not _os.path.isfile(zpath):
+            continue
+        stem = _re.sub(r"[^\w.\- ]", "_", _os.path.splitext(entry)[0]).strip() or "pack"
+        dest = _os.path.abspath(_os.path.join(sfx_dir, stem))
+        try:
+            with _zipfile.ZipFile(zpath) as zf:
+                for info in zf.infolist():
+                    if info.is_dir() or not info.filename.lower().endswith((".ttf", ".otf")):
+                        continue
+                    if info.file_size > 60 * 1024 * 1024:
+                        continue
+                    if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                        continue
+                    fname = _os.path.basename(info.filename)
+                    if not fname or fname.startswith("._"):
+                        continue
+                    out_p = _os.path.abspath(_os.path.join(dest, fname))
+                    if not out_p.startswith(dest + _os.sep):
+                        continue
+                    if _os.path.isfile(out_p) and _os.path.getsize(out_p) == info.file_size:
+                        continue
+                    _os.makedirs(dest, exist_ok=True)
+                    with zf.open(info) as src_f, open(out_p, "wb") as dst_f:
+                        dst_f.write(src_f.read())
+        except Exception:
+            continue
+
+
+def _collect_fonts(root_dir):
+    import os as _os
+    out = []
+    if not _os.path.isdir(root_dir):
+        return out
+    for dp, dns, fns in _os.walk(root_dir):
+        dns.sort()
+        for fn in sorted(fns):
+            if fn.lower().endswith((".ttf", ".otf")) and not fn.startswith("._"):
+                out.append(_os.path.join(dp, fn))
+    return out
+
+
+def _pick_variant(paths, role):
+    """Prefer regular/bold for impact/horror/mech/soft, italic/bold for motion/slash."""
+    if len(paths) <= 1:
+        return paths[0] if paths else None
+    prefer_italic = role in ("motion", "slash")
+    def _score(p):
+        k = _norm_font_key(p)
+        s = 0
+        if prefer_italic and ("ital" in k or "obliq" in k):
+            s += 3
+        elif not prefer_italic and ("ital" not in k and "obliq" not in k):
+            s += 3
+        if "reg" in k or "bold" in k:
+            s += 1
+        return (-s, len(k), p)
+    return sorted(paths, key=_score)[0]
+
+
+def resolve_sfx_font(role, fallback_font_path, font_dir=None):
+    """Resolve an automatic SFX font for `role` from `<font_dir>/sfx/` (or `<font_dir>`).
+
+    Lookup order:
+      1. `<font_dir>/sfx/<role>/*.{ttf,otf}` or `<font_dir>/sfx/<role>.{ttf,otf}`
+      2. Keyword match in `<font_dir>/sfx/` (unpacks any dropped `.zip` packs first)
+      3. Keyword match in `<font_dir>/`
+      4. `<font_dir>/sfx/default.{ttf,otf}` or first font in `<font_dir>/sfx/`
+      5. `fallback_font_path` (the active dialogue font)
+    """
+    import os as _os
+    if role not in SFX_ROLES:
+        return fallback_font_path
+    if font_dir is None:
+        from .config import FONT_DIR as _FONT_DIR
+        font_dir = _FONT_DIR
+    sfx_dir = _os.path.join(font_dir, "sfx")
+    _unpack_sfx_zips(sfx_dir)
+
+    # 1. Explicit role file or subfolder
+    for ext in (".ttf", ".otf"):
+        direct = _os.path.join(sfx_dir, role + ext)
+        if _os.path.isfile(direct):
+            return direct
+    role_sub = _os.path.join(sfx_dir, role)
+    sub_fonts = _collect_fonts(role_sub)
+    if sub_fonts:
+        return _pick_variant(sub_fonts, role)
+
+    # 2. Keyword match inside fonts/sfx/
+    sfx_fonts = _collect_fonts(sfx_dir)
+    kws = _SFX_FONT_KEYWORDS.get(role, ())
+    for kw in kws:
+        matches = [p for p in sfx_fonts if kw in _norm_font_key(p) or kw in _norm_font_key(_os.path.dirname(p))]
+        if matches:
+            return _pick_variant(matches, role)
+
+    # 3. Keyword match inside fonts/ (if user dropped SFX fonts directly in fonts/)
+    all_fonts = _collect_fonts(font_dir)
+    for kw in kws:
+        matches = [p for p in all_fonts if kw in _norm_font_key(p) or kw in _norm_font_key(_os.path.dirname(p))]
+        if matches:
+            return _pick_variant(matches, role)
+
+    # 4. Generic default inside fonts/sfx/
+    for ext in (".ttf", ".otf"):
+        default_p = _os.path.join(sfx_dir, "default" + ext)
+        if _os.path.isfile(default_p):
+            return default_p
+    if sfx_fonts:
+        return _pick_variant(sfx_fonts, role)
+
+    return fallback_font_path

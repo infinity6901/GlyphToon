@@ -308,3 +308,25 @@ def test_sfx_expanded_and_elongated_matching():
     assert sfx_mod.classify_sfx("BOOOOM!") == "impact"
     assert sfx_mod.classify_sfx("WHOOOOSH") == "motion"
     assert sfx_mod.classify_sfx("말도 안 되는 소리") == "dialogue"
+def test_resolve_sfx_font_matches_packs_and_role_files(tmp_path):
+    from core import sfx as sfx_mod
+    sfx_dir = tmp_path / "sfx"
+    sfx_dir.mkdir()
+    names = [
+        "BeelzebrushBB_Reg.otf",
+        "MechEffectsBB_Reg.otf",
+        "MightMakesRightBB_Reg.otf",
+        "BrushzerkerBB_Reg.otf",
+        "BlambasticBB_Ital.otf",
+        "BiffBamBoom_Reg.otf",
+    ]
+    for n in names:
+        (sfx_dir / n).write_bytes(b"fake-font")
+    fb = str(tmp_path / "dialogue.ttf")
+    assert sfx_mod.resolve_sfx_font("horror", fb, font_dir=str(tmp_path)).endswith("BeelzebrushBB_Reg.otf")
+    assert sfx_mod.resolve_sfx_font("mech", fb, font_dir=str(tmp_path)).endswith("MechEffectsBB_Reg.otf")
+    assert sfx_mod.resolve_sfx_font("impact", fb, font_dir=str(tmp_path)).endswith("MightMakesRightBB_Reg.otf")
+    assert sfx_mod.resolve_sfx_font("slash", fb, font_dir=str(tmp_path)).endswith("BrushzerkerBB_Reg.otf")
+    assert sfx_mod.resolve_sfx_font("motion", fb, font_dir=str(tmp_path)).endswith("BlambasticBB_Ital.otf")
+    assert sfx_mod.resolve_sfx_font("soft", fb, font_dir=str(tmp_path)).endswith("BiffBamBoom_Reg.otf")
+    assert sfx_mod.resolve_sfx_font("dialogue", fb, font_dir=str(tmp_path)) == fb
