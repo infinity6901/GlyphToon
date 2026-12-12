@@ -6,3 +6,6 @@ build/
 dist/
 *.spec
 .venv/
+
+# Real pages for hand-testing (never committed)
+local_samples/
