@@ -300,6 +300,7 @@ def test_spiky_white_bubble_not_tagged_over_artwork():
 
 
 def test_sfx_expanded_and_elongated_matching():
+    from core import sfx as sfx_mod
     assert sfx_mod.classify_sfx("쾅쾅!!") == "impact"
     assert sfx_mod.classify_sfx("두근두근") == "soft"
     assert sfx_mod.classify_sfx("쿠우웅") == "impact"

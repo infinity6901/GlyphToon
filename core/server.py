@@ -630,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._fail("unknown page", 404)
         req = json.loads(self._body() or b"{}")
         blocks = req.get("blocks") or []
+        if not blocks:
+            return self._fail("No bubbles to translate.", 400)
         prev_context = req.get("prev_context") or []
         cfg = load_app_settings()
         glossary = req.get("glossary") or cfg.get("translate_glossary", "")
@@ -666,7 +668,15 @@ class Handler(BaseHTTPRequestHandler):
                 for b in page.blocks or []:
                     if b.id in tags:  # tags are keyed by int block id
                         b.sfx_cat = tags[b.id]
-        self._send(200, {"translations": out, "sfx_tags": tags, "usage": usage})
+        missing = []
+        for b in blocks:
+            try:
+                bid = int(b["id"])
+                if bid not in out:
+                    missing.append(bid)
+            except Exception:
+                continue
+        self._send(200, {"translations": out, "sfx_tags": tags, "missing": missing, "usage": usage})
 
     def api_translate_test(self):
         req = json.loads(self._body() or b"{}")
