@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import threading
 import urllib.error
 
 import pytest
@@ -134,7 +135,7 @@ def test_pacing_spaces_requests_by_the_rpm_limit(monkeypatch):
     now = [1000.0]
     slept = []
     monkeypatch.setattr(t, "_t_now", lambda: now[0])
-    monkeypatch.setattr(t.time, "sleep", lambda s: (slept.append(s), now.__setitem__(0, now[0] + s)))
+    monkeypatch.setattr(t, "_sleep", lambda s, cancel=None: (slept.append(s), now.__setitem__(0, now[0] + s)))
     t._last_request_time.clear()
     t._wait_for_pace("gemini", "u", 10)  # first call goes straight through
     t._wait_for_pace("gemini", "u", 10)  # second must wait 6 s
@@ -170,9 +171,10 @@ def test_prompt_contains_glossary_context_and_every_bubble():
 
 
 def test_seam_dedupe_sends_a_shared_bubble_once():
-    out = t._seam_dedupe([{"id": 1, "text": "A", "seam_key": "s"}, {"id": 2, "text": "A", "seam_key": "s"},
-                          {"id": 3, "text": "B"}])
+    out, aliases = t.dedupe_seams([{"id": 1, "text": "A", "seam_key": "s"},
+                                   {"id": 2, "text": "A", "seam_key": "s"}, {"id": 3, "text": "B"}])
     assert [b["id"] for b in out] == [1, 3]
+    assert aliases == {2: 1}
 
 
 def test_env_key_wins_over_stored_key(monkeypatch):
@@ -184,7 +186,7 @@ def test_env_key_wins_over_stored_key(monkeypatch):
 
 # ------------------------------------------------------------------ the HTTP endpoints
 import http.client  # noqa: E402
-import threading  # noqa: E402
+
 from http.server import ThreadingHTTPServer  # noqa: E402
 
 from PIL import Image  # noqa: E402
@@ -259,3 +261,58 @@ def test_api_keys_are_never_sent_back(server):
     status, data = call(server, "GET", "/api/settings")
     assert status == 200 and b"SECRET" not in data
     assert json.loads(data)["settings"]["translate_api_key_set"] is True
+
+
+# ------------------------------------------------------------------ Stop / cancellation
+def test_cancel_wakes_a_retry_sleep_immediately(monkeypatch):
+    import time as _time
+    monkeypatch.setattr(t, "_last_request_time", {})
+    calls = []
+
+    def always_429(*a, **k):
+        calls.append(1)
+        raise urllib.error.HTTPError("u", 429, "x", {"Retry-After": "60"}, io.BytesIO(b"{}"))
+    monkeypatch.setattr(t, "_translate_once", always_429)
+    ev = threading.Event()
+    threading.Timer(0.3, ev.set).start()
+    t0 = _time.time()
+    with pytest.raises(t.TranslateCancelled):
+        t.translate_with_retry("openai", "u", "m", "k", "p", cancel=ev)
+    assert _time.time() - t0 < 5 and len(calls) == 1  # woke from a 60 s wait, did not retry
+
+
+def test_cancel_registry_signals_running_pages():
+    ev = t.begin_translation("pg")
+    assert t.cancel_translations("other") == 0 and not ev.is_set()
+    assert t.cancel_translations() == 1 and ev.is_set()
+    t.end_translation("pg", ev)
+    assert t.cancel_translations() == 0
+
+
+def test_endpoint_dedupes_seam_bubbles_and_copies_the_answer(server, monkeypatch):
+    sent = []
+
+    def fake(provider, base, model, key, prompt, **k):
+        sent.append(prompt)
+        return [{"id": 0, "text": "HELLO"}], {}
+    monkeypatch.setattr(server_mod, "translate_with_retry", fake)
+    pid = open_blank_page(server)
+    body = json.dumps({"blocks": [{"id": 0, "text": "안녕", "seam_key": "s"},
+                                  {"id": 1, "text": "안녕", "seam_key": "s"}]}).encode()
+    status, data = call(server, "POST", f"/api/translate/{pid}", body, {"Content-Type": "application/json"})
+    out = json.loads(data)
+    assert status == 200 and out["translations"] == {"0": "HELLO", "1": "HELLO"} and out["missing"] == []
+    assert "id 1:" not in sent[0]  # only one copy reached the model
+
+
+def test_cancel_endpoint_and_stopped_translation(server, monkeypatch):
+    def fake(*a, cancel=None, **k):
+        server_mod.tmod.cancel_translations()   # Stop pressed mid-request
+        return [{"id": 0, "text": "X"}], {}
+    monkeypatch.setattr(server_mod, "translate_with_retry", fake)
+    pid = open_blank_page(server)
+    body = json.dumps({"blocks": [{"id": 0, "text": "한"}]}).encode()
+    status, data = call(server, "POST", f"/api/translate/{pid}", body, {"Content-Type": "application/json"})
+    assert status == 409  # the answer is discarded, not applied
+    status, data = call(server, "POST", "/api/translate/cancel", b"{}")
+    assert status == 200 and json.loads(data) == {"cancelled": 0}

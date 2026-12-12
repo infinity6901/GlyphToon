@@ -18,14 +18,10 @@ from .config import (
 )
 
 # ----------------------------------------------------------------------------
-# Translation state (per-app, in memory)
+# Shared state: pacing + cancellation (the page's translations live in the browser)
 # ----------------------------------------------------------------------------
 
 _translate_lock = threading.RLock()
-# page_id -> {block_id: sfx_cat} (Phase 3: translation LLM SFX tags)
-_page_sfx_tags = {}
-# page_id -> {"translated": bool, "translations": {block_id: text}, "updated_at": float}
-_page_translation_state = {}
 # Last request time per provider+base_url for RPM pacing
 _last_request_time = {}
 
@@ -33,60 +29,46 @@ _last_request_time = {}
 def _t_now():
     return time.time()
 
+# page_id -> threading.Event for the translation currently running on that page
+_cancel_events = {}
 
-def _tell_translated(pid):
+
+class TranslateCancelled(Exception):
+    """The person pressed Stop while this translation was waiting or in flight."""
+
+
+def begin_translation(pid):
+    """Register a cancellable translation for a page; returns its Event."""
+    ev = threading.Event()
     with _translate_lock:
-        st = _page_translation_state.get(pid)
-        if st is None:
-            st = {"translated": False, "translations": {}, "updated_at": 0.0}
-            _page_translation_state[pid] = st
-        st["translated"] = True
-        st["updated_at"] = _t_now()
+        old = _cancel_events.get(pid)
+        if old is not None:
+            old.set()  # a newer request for the same page supersedes the old one
+        _cancel_events[pid] = ev
+    return ev
 
 
-def _is_page_translated(pid):
+def end_translation(pid, ev):
     with _translate_lock:
-        st = _page_translation_state.get(pid)
-        return bool(st and st.get("translated"))
+        if _cancel_events.get(pid) is ev:
+            del _cancel_events[pid]
 
 
-def _get_page_translations(pid):
+def cancel_translations(pid=None):
+    """Stop in-flight translations (all of them, or one page's). Returns how many were signalled."""
     with _translate_lock:
-        st = _page_translation_state.get(pid)
-        if st is None:
-            return {}
-        return dict(st.get("translations", {}))
+        evs = [e for k, e in _cancel_events.items() if pid is None or k == pid]
+    for e in evs:
+        e.set()
+    return len(evs)
 
 
-def _set_page_translations(pid, translations):
-    with _translate_lock:
-        st = _page_translation_state.get(pid)
-        if st is None:
-            st = {"translated": False, "translations": {}, "updated_at": 0.0}
-            _page_translation_state[pid] = st
-        st["translations"] = dict(translations or {})
-        st["updated_at"] = _t_now()
-
-
-def _clear_page_translation(pid):
-    with _translate_lock:
-        _page_translation_state.pop(pid, None)
-        _page_sfx_tags.pop(pid, None)
-
-
-# ----------------------------------------------------------------------------
-# SFX tags from translation replies (Phase 3)
-# ----------------------------------------------------------------------------
-
-def set_sfx_tags(pid, tags):
-    """Store {block_id: sfx_cat} for a page."""
-    with _translate_lock:
-        _page_sfx_tags[pid] = dict(tags or {})
-
-
-def get_sfx_tags(pid):
-    with _translate_lock:
-        return dict(_page_sfx_tags.get(pid) or {})
+def _sleep(seconds, cancel=None):
+    """time.sleep that wakes up at once when cancelled."""
+    if cancel is None:
+        time.sleep(seconds)
+    elif cancel.wait(seconds):
+        raise TranslateCancelled()
 
 
 # ----------------------------------------------------------------------------
@@ -185,18 +167,21 @@ def normalise_context(ctx, limit=12):
     return pairs[-limit:]
 
 
-def _seam_dedupe(blocks):
-    """De-duplicate seam-stitched bubbles: a bubble shared across a page boundary is
-    sent once (the page that owns it). Returns the list to send."""
-    seen_keys = set()
-    out = []
+def dedupe_seams(blocks):
+    """A bubble split across a page boundary shows up on both pages with the same seam_key.
+    Send it once. Returns (to_send, aliases) where aliases maps each skipped duplicate's id to
+    the id that was sent, so the one translation can be copied to every copy."""
+    first = {}
+    to_send, aliases = [], {}
     for b in blocks:
-        key = b.get("seam_key") or b["id"]
-        if key in seen_keys:
+        key = b.get("seam_key")
+        if key and key in first:
+            aliases[b["id"]] = first[key]
             continue
-        seen_keys.add(key)
-        out.append({"id": b["id"], "text": b.get("text", "")})
-    return out
+        if key:
+            first[key] = b["id"]
+        to_send.append(b)
+    return to_send, aliases
 
 
 # ----------------------------------------------------------------------------
@@ -306,7 +291,7 @@ def _pace_key(provider, base_url):
     return f"{provider}|{base_url}"
 
 
-def _wait_for_pace(provider, base_url, rpm_limit):
+def _wait_for_pace(provider, base_url, rpm_limit, cancel=None):
     """Ensure minimum spacing between requests for the same provider+base_url.
     The next free slot is reserved under the lock, so two threads can never fire together."""
     if not rpm_limit or rpm_limit <= 0:
@@ -319,7 +304,7 @@ def _wait_for_pace(provider, base_url, rpm_limit):
         _last_request_time[key] = slot
     delay = slot - now
     if delay > 0:
-        time.sleep(delay)
+        _sleep(delay, cancel)
 
 
 def _translate_once(provider, base_url, model, api_key, prompt, timeout=120):
@@ -393,7 +378,7 @@ def _http_error_message(code, body):
     return f"Translation request failed ({code}): {snippet}"
 
 
-def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120):
+def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120, cancel=None):
     """Translate with pacing and retries.
 
     Retried: 429 per-minute limits (waits the server's Retry-After / retryDelay), 500/502/503/504,
@@ -407,7 +392,9 @@ def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120
         rpm = 10
     last_error = None
     for attempt in range(4):  # 1 initial + 3 retries
-        _wait_for_pace(provider, base_url, rpm)
+        if cancel is not None and cancel.is_set():
+            raise TranslateCancelled()
+        _wait_for_pace(provider, base_url, rpm, cancel)
         try:
             return _translate_once(provider, base_url, model, api_key, prompt, timeout=timeout)
         except urllib.error.HTTPError as e:
@@ -436,45 +423,24 @@ def translate_with_retry(provider, base_url, model, api_key, prompt, timeout=120
                     wait = _retry_delay_from_body(body)
                 if wait is None:
                     wait = _BACKOFF_SECONDS[min(attempt, 2)]
-                time.sleep(min(wait, _MAX_WAIT) * random.uniform(1.0, 1.2))
+                _sleep(min(wait, _MAX_WAIT) * random.uniform(1.0, 1.2), cancel)
                 last_error = RuntimeError(f"{what} ({code}): {body[:200]}")
                 continue
             raise RuntimeError(_http_error_message(code, body))
+        except TranslateCancelled:
+            raise
         except Exception as e:
             last_error = e
             if attempt >= 3:
                 break
             wait = _BACKOFF_SECONDS[min(attempt, 2)]
-            time.sleep(wait * random.uniform(0.8, 1.2))
+            _sleep(wait * random.uniform(0.8, 1.2), cancel)
     raise last_error or RuntimeError("Translation failed")
 
 
 # ----------------------------------------------------------------------------
-# Public API used by the server
+# Connection test
 # ----------------------------------------------------------------------------
-
-def build_translation_context(page, blocks, cfg):
-    """Assemble the payload for /api/translate/<pid>.
-    blocks: list of block dicts from the UI (with id, text, enabled, seam_key).
-    Returns {blocks_to_send, prev_context, glossary}.
-    """
-    enabled = [b for b in blocks if b.get("enabled") and str(b.get("text", "")).strip()]
-    to_send = _seam_dedupe(enabled)
-    prev_context = []
-    glossary = (cfg.get("translate_glossary") or "").strip()
-    return {"blocks": to_send, "prev_context": prev_context, "glossary": glossary}
-
-
-def apply_translations(page_id, translations):
-    """Store translations for a page and mark it translated."""
-    with _translate_lock:
-        _set_page_translations(page_id, translations)
-        _tell_translated(page_id)
-
-
-def get_translation_status(page_id):
-    return {"translated": _is_page_translated(page_id)}
-
 
 def test_connection(provider, base_url, model, api_key, timeout=30):
     """Test connection to the translation provider. Returns {ok, model, latency_ms} or {error}."""

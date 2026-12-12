@@ -38,8 +38,7 @@ from .render import (
     render_page, inspect_page,
 )
 from .translate import (
-    apply_translations, test_connection,
-    translate_with_retry, _page_translation_state, _clear_page_translation,
+    test_connection, translate_with_retry, TranslateCancelled,
 )
 
 # DEFAULT_APP_SETTINGS is imported above from .config (re-exported here and
@@ -343,6 +342,8 @@ class Handler(BaseHTTPRequestHandler):
             # --- Translation (Phase 1) ---
             if parts == ["api", "translate", "test"]:
                 return self.api_translate_test()
+            if parts == ["api", "translate", "cancel"]:
+                return self.api_translate_cancel()
             if len(parts) == 3 and parts[:2] == ["api", "translate"]:
                 return self.api_translate(parts[2])
             if len(parts) == 3 and parts[:2] == ["api", "scan"]:
@@ -548,8 +549,6 @@ class Handler(BaseHTTPRequestHandler):
         next_p = PAGES.get(req.get("next_id")) if req.get("next_id") else None
         force = bool(req.get("force", True))
         scan_page(page, force=force, prev_page=prev_p, next_page=next_p)
-        # clear translation state when a page is re-scanned (fresh OCR text)
-        _clear_page_translation(pid)
         # Offline SFX classification for the freshly scanned blocks
         sfx_mod.sync_blocks_sfx(page.blocks)
         if load_app_settings().get("det_include_sfx"):
@@ -593,9 +592,7 @@ class Handler(BaseHTTPRequestHandler):
         SEAM_CACHE.clear()
         with _page_locks_guard:
             _page_locks.clear()
-        with tmod._translate_lock:
-            _page_translation_state.clear()
-            tmod._page_sfx_tags.clear()
+        tmod.cancel_translations()
         from .inpaint import clear_inpaint_cache
         clear_inpaint_cache()
         self._send(200, {"closed": n})
@@ -608,7 +605,7 @@ class Handler(BaseHTTPRequestHandler):
             del THUMB_CACHE[k]
         for k in [k for k in SEAM_CACHE if pid in k]:
             del SEAM_CACHE[k]
-        _clear_page_translation(pid)
+        tmod.cancel_translations(pid)
         if page is not None and page.book and not any(p.book == page.book for p in PAGES.values()):
             BOOKS.pop(page.book, None)
         self._send(200, {"closed": page is not None})
@@ -635,10 +632,12 @@ class Handler(BaseHTTPRequestHandler):
         if not page:
             return self._fail("unknown page", 404)
         req = json.loads(self._body() or b"{}")
-        blocks = req.get("blocks") or []
+        blocks = tmod.normalise_blocks(req.get("blocks"))
+        prev_context = tmod.normalise_context(req.get("prev_context"))
         if not blocks:
-            return self._fail("No bubbles to translate.", 400)
-        prev_context = req.get("prev_context") or []
+            return self._fail("Nothing to translate: no bubbles were sent for this page.", 400)
+        # A bubble split across two pages is sent once; its answer is copied to the other copy.
+        to_send, aliases = tmod.dedupe_seams(blocks)
         cfg = load_app_settings()
         glossary = req.get("glossary") or cfg.get("translate_glossary", "")
         provider = cfg.get("translate_provider", "gemini")
@@ -649,14 +648,20 @@ class Handler(BaseHTTPRequestHandler):
         style = cfg.get("translate_style", "all_caps_comic")
         api_key, _ = tmod._api_key_for(cfg)
 
-        # Build prompt from blocks + context + glossary
-        prompt = tmod._build_prompt(blocks, prev_context, glossary, source_lang, target_lang, style)
-        translations, usage = translate_with_retry(
-            provider, base_url, model, api_key, prompt)
+        prompt = tmod._build_prompt(to_send, prev_context, glossary, source_lang, target_lang, style)
+        cancel = tmod.begin_translation(pid)
+        try:
+            translations, usage = translate_with_retry(
+                provider, base_url, model, api_key, prompt, cancel=cancel)
+            if cancel.is_set():  # Stop was pressed while the request was in flight: drop the answer
+                raise TranslateCancelled()
+        except TranslateCancelled:
+            return self._fail("Translation stopped.", 409)
+        finally:
+            tmod.end_translation(pid, cancel)
 
         # Normalise: {id: text} plus the optional sfx_cat tags
-        out = {}
-        tags = {}
+        out, tags = {}, {}
         for t in translations or []:
             try:
                 bid = int(t["id"])
@@ -666,23 +671,21 @@ class Handler(BaseHTTPRequestHandler):
                     tags[bid] = sc
             except Exception:
                 continue
-        apply_translations(pid, out)
-        if tags:
-            tmod.set_sfx_tags(pid, tags)
-            page = PAGES.get(pid)
-            if page is not None:
-                for b in page.blocks or []:
-                    if b.id in tags:  # tags are keyed by int block id
-                        b.sfx_cat = tags[b.id]
-        missing = []
-        for b in blocks:
-            try:
-                bid = int(b["id"])
-                if bid not in out:
-                    missing.append(bid)
-            except Exception:
-                continue
+        for dup, kept in aliases.items():
+            if kept in out:
+                out[dup] = out[kept]
+            if kept in tags:
+                tags[dup] = tags[kept]
+        for b in page.blocks or []:
+            if b.id in tags:  # tags are keyed by int block id
+                b.sfx_cat = tags[b.id]
+        sent = {b["id"] for b in blocks if str(b.get("text", "")).strip()}
+        missing = sorted(sent - set(out))  # bubbles the model skipped keep their OCR text
         self._send(200, {"translations": out, "sfx_tags": tags, "missing": missing, "usage": usage})
+
+    def api_translate_cancel(self):
+        """Stop button: wake any translation that is waiting to retry and discard in-flight answers."""
+        self._send(200, {"cancelled": tmod.cancel_translations()})
 
     def api_translate_test(self):
         req = json.loads(self._body() or b"{}")

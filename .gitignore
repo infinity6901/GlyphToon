@@ -20,26 +20,5 @@ local_samples/
 # Downloaded AI models (hundreds of MB; the app downloads them on request)
 /models/
 
-# Local notes and logs
-/important-enviornment.txt
+# Local logs
 /*.log
-
-# Craft Anything's own local records — not part of the project
-/craft.json
-/feed.json
-/usage.json
-/usage.unreadable.json
-/questions.json
-/assets.json
-/transcript.json
-/extract-transcript.json
-/agent-session.jsonl
-/inbox/
-/checks/
-/capture/
-/investigation.cany/
-/ghidra-stopped
-/ghidra-stop.lock
-/reference/
-/attachments/
-/pinned

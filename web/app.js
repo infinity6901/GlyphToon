@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 let pages=[],cur=-1,fonts=[],fontId=null,mode='res',viewMode='scroll',renderN=0,timer=null,scrollTimer=null,zoom=0,ignoreScroll=false;
 let batchAbort=false,batchRunning=false;
-let trAbort=false,trRunning=false;        // translation batch state
+let trAbort=false,trRunning=false,trCtl=null,trPageRunning=false;        // translation batch state
 let trProgress=0;                          // translation progress
 function neighborsOf(idx){
   return {
@@ -1272,10 +1272,16 @@ async function testTrConnection(btnEl){
   finally{btn.textContent=origTxt;btn.disabled=false;}
 }
 async function translatePage(){
+  if(trPageRunning||trRunning){stopTranslating();return}   // the button doubles as Stop
   if(cur<0){toast('Open a page first.');return}
   const p=pages[cur];
   if(!p.scanned && !(p.manuals&&p.manuals.length)){toast('Scan the page first.');return}
-  await translateSingle(p,cur);
+  const btn=$('btnTrPage'),orig=btn.innerHTML;
+  trPageRunning=true;trAbort=false;
+  btn.classList.add('danger');btn.textContent='Stop translating';
+  try{await translateSingle(p,cur)}
+  catch(err){if(trAbort)toast('Translation stopped.')}
+  finally{trPageRunning=false;trAbort=false;btn.classList.remove('danger');btn.innerHTML=orig}
 }
 async function translateSingle(p,i){
   if(trAbort)return;
@@ -1303,7 +1309,8 @@ async function translateSingle(p,i){
       }
     }
     const body=JSON.stringify({blocks,prev_context:prevContext.slice(-ctxLimit),glossary:glossaryText});
-    const r=await (await api('/api/translate/'+p.id,{method:'POST',body}));
+    trCtl=new AbortController();
+    const r=await api('/api/translate/'+p.id,{method:'POST',body,signal:trCtl.signal});
     const res=await r.json();
     const trans=res.translations||{};
     const sfxTags=res.sfx_tags||{};
@@ -1316,15 +1323,26 @@ async function translateSingle(p,i){
         b.text=trans[b.id];b.translated=true;applied++;
       }
     });
-    p.translated=true;
+    const missing=(res.missing||[]).length;
+    p.translated=applied>0||blocks.length===0;  // a page with nothing translated stays retryable
     drawBlocks();queue(0);
     status('');
-    toast(`Translated ${applied} bubble(s) on ${p.name.split('/').pop()}`,4000);
+    toast(`Translated ${applied} bubble(s) on ${p.name.split('/').pop()}`+(missing?` — ${missing} bubble(s) came back untranslated and kept their original text`:''),missing?7000:4000);
     return {applied,total:blocks.length,usage:res.usage};
-  }catch(err){status('');toast('Translation failed: '+err.message);throw err;}
+  }catch(err){
+    status('');
+    if(trAbort||err.name==='AbortError'||/stopped/i.test(err.message))throw err;  // Stop pressed: no error toast
+    toast('Translation failed: '+err.message);throw err;
+  }
+}
+function stopTranslating(){
+  trAbort=true;
+  try{trCtl&&trCtl.abort()}catch(e){}
+  // also wake the server if it is sleeping between retries
+  fetch('/api/translate/cancel',{method:'POST',body:'{}'}).catch(()=>{});
 }
 async function translateAllPages(){
-  if(trRunning){trAbort=true;return}
+  if(trRunning){stopTranslating();return}
   if(!pages.length){toast('Open some pages first.');return}
   const untr=pages.filter((p,idx)=>p.scanned&&!p.translated && allBlocks(p).some(b=>b.enabled&&b.text&&b.text.trim()));
   if(!untr.length){toast('No untranslated scanned pages.');return}
