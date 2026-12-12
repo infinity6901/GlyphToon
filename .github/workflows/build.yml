@@ -51,21 +51,36 @@ jobs:
       - name: Package
         shell: bash
         run: |
+          mkdir -p release
           cd dist
           if [ "${{ matrix.name }}" = "windows" ]; then
-            7z a ../GlyphToon-windows.zip GlyphToon
+            7z a ../release/GlyphToon-windows.zip GlyphToon
           elif [ "${{ matrix.name }}" = "macos" ]; then
-            ditto -c -k --keepParent GlyphToon.app ../GlyphToon-macos.zip
+            ditto -c -k --keepParent GlyphToon.app ../release/GlyphToon-macos.zip
           else
-            tar -czf ../GlyphToon-linux.tar.gz GlyphToon
+            tar -czf ../release/GlyphToon-linux.tar.gz GlyphToon
           fi
 
+      # Windows: upload the folder itself, so the download is just  zip -> GlyphToon folder -> GlyphToon.exe
       - uses: actions/upload-artifact@v4
+        if: matrix.name == 'windows'
+        with:
+          name: GlyphToon-windows
+          path: dist/GlyphToon
+          compression-level: 6
+
+      # macOS / Linux: upload the archive, because artifact zips drop the "executable" permission
+      - uses: actions/upload-artifact@v4
+        if: matrix.name != 'windows'
         with:
           name: GlyphToon-${{ matrix.name }}
-          path: |
-            GlyphToon-*.zip
-            GlyphToon-*.tar.gz
+          path: release/*
+
+      # Clean single-file downloads for the Release page
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: release/*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -74,6 +89,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: artifacts
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
