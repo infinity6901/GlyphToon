@@ -84,13 +84,16 @@ def main(argv=None) -> int:
         print("checkpoint does not fit the architecture:", res, file=sys.stderr)
         return 3
     net.eval()
+    if hasattr(net, "export"):
+        net.export()
     for p in net.parameters():
         p.requires_grad_(False)
     cfg = SimpleNamespace(num_channels=3, projector_scale=m.model_config.projector_scale,
                           segmentation_head=True, use_grouppose_keypoints=False)
     g = prepare_export_graph(net, cfg, shape=(RES, RES), device="cpu")
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    torch.onnx.export(g.model, (g.input_tensors,), str(args.out), input_names=["input"],
+    inp = g.input_tensors if isinstance(g.input_tensors, torch.Tensor) and g.input_tensors.ndim == 4 else torch.zeros(1, 3, RES, RES)
+    torch.onnx.export(g.model, (inp,), str(args.out), input_names=["input"],
                       output_names=list(g.output_names), opset_version=args.opset,
                       do_constant_folding=False, dynamo=False)
     print(f"wrote {args.out} ({args.out.stat().st_size / 1e6:.0f} MB); outputs {g.output_names}")
