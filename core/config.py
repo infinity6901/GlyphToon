@@ -37,6 +37,8 @@ class Line:
     box: tuple  # x0, y0, x1, y1
     text: str
     score: float
+    is_sfx: bool = False
+    bubble_box: tuple = None  # outer speech-bubble box (x0, y0, x1, y1) from layout detector
 
 
 @dataclass
@@ -66,6 +68,7 @@ class Block:
     base_mask: object = None
     base_roi: object = None
     keep: object = None  # pixels the brush erased; cleaners must not dilate back over them
+    bubble_box: tuple = None  # outer speech-bubble box from layout detector
 
 
 @dataclass
@@ -82,6 +85,7 @@ class Page:
     manual: dict = field(default_factory=dict)  # box tuple -> analyzed Block drawn by hand
     seam_neighbors: tuple = None  # (prev_id, next_id) used during last scan
     det_boxes: list = None  # stage 1 (Detect) result: [(x0, y0, x1, y1, kind)], None until detected
+    bubble_hulls: list = None  # outer speech-bubble boxes from layout detector
 
 
 # ----------------------------------------------------------------------------

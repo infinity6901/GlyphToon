@@ -25,24 +25,70 @@ _MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _STD = np.array([0.229, 0.224, 0.225], np.float32)
 
 _lock = threading.Lock()
-_session = None
+_sessions = {}
+_dlls_preloaded = False
 
 
 def is_available() -> bool:
     return os.path.isfile(LAYOUT_FILE)
 
 
-def _get_session():
-    global _session
+def clear_layout_session():
     with _lock:
-        if _session is None:
+        _sessions.clear()
+
+
+def _providers_for(device_pref):
+    global _dlls_preloaded
+    import onnxruntime as ort
+    if not _dlls_preloaded:
+        _dlls_preloaded = True
+        fn = getattr(ort, "preload_dlls", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+    if device_pref == "cpu":
+        return ["CPUExecutionProvider"], None
+    avail = ort.get_available_providers()
+    if "CUDAExecutionProvider" in avail:
+        return [
+            ("CUDAExecutionProvider", {
+                "arena_extend_strategy": "kSameAsRequested",
+                "cudnn_conv_algo_search": "HEURISTIC",
+                "do_copy_in_default_stream": "1",
+            }),
+            "CPUExecutionProvider",
+        ], None
+    if "DmlExecutionProvider" in avail:
+        so = ort.SessionOptions()
+        so.enable_mem_pattern = False
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        return ["DmlExecutionProvider", "CPUExecutionProvider"], so
+    return ["CPUExecutionProvider"], None
+
+
+def _get_session(device_pref=None):
+    from .config import load_app_settings
+    pref = (device_pref or load_app_settings().get("ocr_device") or "auto").lower()
+    with _lock:
+        if pref not in _sessions:
             if not is_available():
                 raise RuntimeError(
                     "Koharu layout detector selected, but models/layout_onnx/koharu_layout.onnx is missing. "
                     "Build it with scripts/convert_koharu_layout.py (see README).")
             import onnxruntime as ort
-            _session = ort.InferenceSession(LAYOUT_FILE, providers=["CPUExecutionProvider"])
-        return _session
+            providers, so = _providers_for(pref)
+            try:
+                _sessions[pref] = (
+                    ort.InferenceSession(LAYOUT_FILE, sess_options=so, providers=providers)
+                    if so is not None
+                    else ort.InferenceSession(LAYOUT_FILE, providers=providers)
+                )
+            except Exception:
+                _sessions[pref] = ort.InferenceSession(LAYOUT_FILE, providers=["CPUExecutionProvider"])
+        return _sessions[pref]
 
 
 def decode(dets, labels, width, height, thresholds=THRESHOLDS, num_select=NUM_SELECT):
@@ -88,13 +134,20 @@ def _dedupe(items, iou=0.8):
     return kept
 
 
-def detect_layout(img_bgr):
+def detect_layout(img_bgr, device_pref=None):
     """Run the detector on one BGR page (or tile). Returns decoded, de-duplicated detections."""
     h, w = img_bgr.shape[:2]
     rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
     interp = cv2.INTER_AREA if max(h, w) > SIZE else cv2.INTER_LINEAR
     x = cv2.resize(rgb, (SIZE, SIZE), interpolation=interp).astype(np.float32) / 255.0
     x = ((x - _MEAN) / _STD).transpose(2, 0, 1)[None].astype(np.float32)
-    sess = _get_session()
-    dets, labels, _masks = sess.run(None, {sess.get_inputs()[0].name: x})
+    sess = _get_session(device_pref=device_pref)
+    inp_name = sess.get_inputs()[0].name
+    try:
+        with _lock:
+            dets, labels, _masks = sess.run(None, {inp_name: x})
+    except Exception:
+        cpu_sess = _get_session(device_pref="cpu")
+        with _lock:
+            dets, labels, _masks = cpu_sess.run(None, {cpu_sess.get_inputs()[0].name: x})
     return _dedupe(decode(dets[0], labels[0], w, h))

@@ -537,8 +537,10 @@ class Handler(BaseHTTPRequestHandler):
             with ocr_mod._ocr_lock:
                 ocr_mod._ocr_cache.clear()
             from .inpaint import clear_inpaint_cache, clear_lama_sessions
+            from .layout import clear_layout_session
             clear_inpaint_cache()
             clear_lama_sessions()
+            clear_layout_session()
         self._send(200, {
             "settings": _public_settings(cfg),
             "models": get_models_status(cfg),

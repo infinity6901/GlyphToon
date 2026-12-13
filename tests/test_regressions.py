@@ -330,3 +330,35 @@ def test_resolve_sfx_font_matches_packs_and_role_files(tmp_path):
     assert sfx_mod.resolve_sfx_font("motion", fb, font_dir=str(tmp_path)).endswith("BlambasticBB_Ital.otf")
     assert sfx_mod.resolve_sfx_font("soft", fb, font_dir=str(tmp_path)).endswith("BiffBamBoom_Reg.otf")
     assert sfx_mod.resolve_sfx_font("dialogue", fb, font_dir=str(tmp_path)) == fb
+def test_koharu_sfx_and_bubble_classes_feed_sfx_handler_and_avail(monkeypatch):
+    from core import layout as lay_mod, sfx as sfx_mod
+    img = np.full((300, 300, 3), (80, 50, 60), np.uint8)
+    img[20:140, 20:160] = 255  # white speech bubble
+    monkeypatch.setattr(
+        lay_mod,
+        "detect_layout",
+        lambda crop, device_pref=None: [
+            (40, 50, 140, 90, "text", 0.92),
+            (20, 20, 160, 140, "bubble", 0.95),
+            (180, 180, 270, 240, "onomatopoeia", 0.88),
+        ],
+    )
+    hulls = []
+    boxes = ocr_mod.detect_boxes(img, cfg={"ocr_detector": "koharu", "ocr_recognizer": "vlm"}, bubble_hulls_out=hulls)
+    kinds = [b[4] for b in boxes]
+    assert "line" in kinds and "sfx" in kinds
+    assert len(hulls) == 1
+
+    # Verify group_lines keeps SFX separate and preserves SFX role even for unknown stylized text
+    l1 = ocr_mod.Line((40, 50, 140, 90), "HELLO", 0.95, is_sfx=False, bubble_box=hulls[0])
+    l2 = ocr_mod.Line((180, 180, 270, 240), "홱", 0.70, is_sfx=True)
+    blks = ocr_mod.group_lines([l1, l2])
+    assert len(blks) == 2
+    dlg = next(b for b in blks if b.text == "HELLO")
+    sfx_b = next(b for b in blks if b.text == "홱")
+    assert dlg.sfx_cat == "dialogue" and dlg.bubble_box == hulls[0]
+    assert sfx_b.sfx_cat in sfx_mod.SFX_ROLES
+    sfx_mod.sync_blocks_sfx(blks)
+    assert sfx_b.sfx_cat in sfx_mod.SFX_ROLES
+    ocr_mod.analyze_block(img, sfx_b)
+    assert sfx_b.flat is False

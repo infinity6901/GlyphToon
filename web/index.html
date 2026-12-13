@@ -285,7 +285,7 @@
           <select id="sDet" onchange="refreshSettingsUI()">
             <option value="rapidocr">RapidOCR PP-OCRv4 (Built-in · fast)</option>
             <option value="ctd">Comic-Text-Detector (ONNX · manhwa/manga)</option>
-            <option value="koharu">Koharu layout (RF-DETR · needs models/layout_onnx · slow on CPU)</option>
+            <option value="koharu">Koharu layout (RF-DETR · dialogue + SFX + bubbles · GPU/CPU)</option>
             <option value="ysgyolo">YSGYolo Bubble Detector (Custom ONNX)</option>
           </select>
           <button id="btnDlDet" onclick="dlModel('ctd')" style="display:none">Download</button>

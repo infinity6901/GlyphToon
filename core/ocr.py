@@ -437,7 +437,7 @@ def _tiles(H, W):
         y += TILE - OVL
 
 
-def detect_boxes(img, cfg=None):
+def detect_boxes(img, cfg=None, bubble_hulls_out=None):
     """Stage 1 - DETECT: find where the text is, without reading it.
     Returns [(x0, y0, x1, y1, kind)] in page coordinates; kind is 'line' (one text line) or 'bubble'
     (a whole bubble that holds several lines, from the YSGYolo detector)."""
@@ -466,9 +466,16 @@ def detect_boxes(img, cfg=None):
         elif det_mode == "koharu":
             from .layout import detect_layout
             kind = "bubble" if use_rapid_rec else "line"
-            for bx0, by0, bx1, by1, cls, _score in detect_layout(crop):
-                if cls == "text":      # SFX, bubbles and panels are layout hints, not text to read
+            for bx0, by0, bx1, by1, cls, _score in detect_layout(crop, device_pref=cfg.get("ocr_device")):
+                if cls == "text":
                     add(bx0, by0 + ys, bx1, by1 + ys, kind, lo, hi)
+                elif cls == "onomatopoeia":
+                    add(bx0, by0 + ys, bx1, by1 + ys, "sfx", lo, hi)
+                elif cls == "bubble" and bubble_hulls_out is not None:
+                    hb = (int(bx0), int(by0 + ys), int(bx1), int(by1 + ys))
+                    if hb[2] - hb[0] >= 16 and hb[3] - hb[1] >= 16 and hb[1] >= lo and hb[3] <= hi:
+                        if not any(_iou(ex, hb) >= 0.45 for ex in bubble_hulls_out):
+                            bubble_hulls_out.append(hb)
         elif det_mode == "ysgyolo":
             model_path = find_ysgyolo_model(cfg)
             if not model_path:
@@ -490,34 +497,79 @@ def detect_boxes(img, cfg=None):
     return boxes
 
 
-def recognize_boxes(img, boxes, cfg=None):
+def _enclosing_bubble(box, bubble_hulls):
+    """Return the smallest speech-bubble hull containing >=60% of `box`, else None."""
+    if not bubble_hulls:
+        return None
+    x0, y0, x1, y1 = box
+    area = max(1, (x1 - x0) * (y1 - y0))
+    best = None
+    best_area = None
+    for hb in bubble_hulls:
+        ix = max(0, min(x1, hb[2]) - max(x0, hb[0]))
+        iy = max(0, min(y1, hb[3]) - max(y0, hb[1]))
+        if (ix * iy) / area >= 0.60:
+            ha = (hb[2] - hb[0]) * (hb[3] - hb[1])
+            if best_area is None or ha < best_area:
+                best = hb
+                best_area = ha
+    return best
+
+
+def recognize_boxes(img, boxes, cfg=None, bubble_hulls=None):
     """Stage 2 - SCAN (OCR): read the text inside already-detected boxes. Returns [Line]."""
     cfg = cfg or load_app_settings()
     rec_mode = cfg.get("ocr_recognizer", "rapidocr_v4")
     min_score = float(cfg.get("ocr_min_score", 0.45))
+    sfx_min_score = min(min_score, 0.20)
     use_rapid_rec = rec_mode in ("rapidocr_v4", "ppocr_v5_en", "ppocr_v5_ko")
     rapid_ocr = get_ocr(rec_mode if use_rapid_rec else "rapidocr_v4")
     H, W = img.shape[:2]
     lines = []
 
-    def add_line(x0, y0, x1, y1, text, score):
+    def add_line(x0, y0, x1, y1, text, score, is_sfx=False):
         text = str(text).strip()
-        if not text or score < min_score or _is_noise_text(text):
+        thresh = sfx_min_score if is_sfx else min_score
+        if not text or score < thresh or _is_noise_text(text):
             return
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
         if x1 - x0 < 10 or y1 - y0 < 8:
             return
+        bbox = None if is_sfx else _enclosing_bubble((x0, y0, x1, y1), bubble_hulls)
         for idx, ex in enumerate(lines):  # same line read twice (e.g. a bubble box and a line box)
             if _iou(ex.box, (x0, y0, x1, y1)) >= 0.45:
-                if float(score) > ex.score:
-                    lines[idx] = Line((x0, y0, x1, y1), text, float(score))
+                if float(score) > ex.score or (is_sfx and not ex.is_sfx):
+                    lines[idx] = Line((x0, y0, x1, y1), text, float(score), is_sfx=is_sfx or ex.is_sfx, bubble_box=bbox or ex.bubble_box)
                 return
-        lines.append(Line((x0, y0, x1, y1), text, float(score)))
+        lines.append(Line((x0, y0, x1, y1), text, float(score), is_sfx=is_sfx, bubble_box=bbox))
 
     for x0, y0, x1, y1, kind in boxes:
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
         sub = img[y0:y1, x0:x1]
         if sub.size == 0:
+            continue
+        if kind == "sfx":
+            # SFX / onomatopoeia box from layout detector: try direct crop rec (or split), then RapidOCR fallback
+            sub_boxes = _split_multiline_boxes(img, (x0, y0, x1, y1)) if use_rapid_rec else [(x0, y0, x1, y1)]
+            texts, scores = [], []
+            for bx0, by0, bx1, by1 in sub_boxes:
+                scrop = img[by0:by1, bx0:bx1]
+                if scrop.size == 0:
+                    continue
+                t, s = _recognize_box_crop(scrop, cfg, rapid_ocr)
+                t = str(t or "").strip()
+                if t and float(s) >= sfx_min_score:
+                    texts.append(t)
+                    scores.append(float(s))
+            if not texts and use_rapid_rec:
+                res, _ = rapid_ocr(sub)
+                for _poly, t, s in res or []:
+                    t = str(t or "").strip()
+                    if t and float(s) >= sfx_min_score:
+                        texts.append(t)
+                        scores.append(float(s))
+            if texts:
+                add_line(x0, y0, x1, y1, " ".join(texts), sum(scores) / len(scores), is_sfx=True)
             continue
         if kind == "bubble" and use_rapid_rec:  # several lines inside: let RapidOCR split and read them
             res, _ = rapid_ocr(sub)
@@ -1189,6 +1241,11 @@ def group_lines(lines):
         a = lines[i].box
         ha, wa = a[3] - a[1], a[2] - a[0]
         for j in range(i + 1, n):
+            if getattr(lines[i], "is_sfx", False) != getattr(lines[j], "is_sfx", False):
+                continue
+            bi, bj = getattr(lines[i], "bubble_box", None), getattr(lines[j], "bubble_box", None)
+            if bi is not None and bj is not None and bi != bj:
+                continue
             b = lines[j].box
             hb, wb = b[3] - b[1], b[2] - b[0]
             if ha <= 0 or hb <= 0 or not (0.55 < ha / hb < 1.8):
@@ -1228,10 +1285,19 @@ def group_lines(lines):
         text = " ".join(l.text for l in g)
         blocks.append((y0, x0, (x0, y0, x1, y1), text, lh, g))
     blocks.sort(key=lambda b: (b[0], b[1]))
-    return [
-        Block(id=i, box=b[2], text=b[3], line_h=b[4], lines=b[5])
-        for i, b in enumerate(blocks)
-    ]
+    from . import sfx as sfx_mod
+    out = []
+    for i, b in enumerate(blocks):
+        glines = b[5]
+        is_sfx_blk = any(getattr(l, "is_sfx", False) for l in glines)
+        bbox = next((getattr(l, "bubble_box", None) for l in glines if getattr(l, "bubble_box", None)), None)
+        sfx_cat = "dialogue"
+        if is_sfx_blk:
+            sfx_cat = sfx_mod.classify_sfx(b[3])
+            if sfx_cat == "dialogue":
+                sfx_cat = "impact"  # detector explicitly classified as onomatopoeia/SFX
+        out.append(Block(id=i, box=b[2], text=b[3], line_h=b[4], lines=glines, sfx_cat=sfx_cat, bubble_box=bbox))
+    return out
 
 
 def analyze_block(img, blk):
@@ -1341,6 +1407,24 @@ def analyze_block(img, blk):
                 max(x1, CX0 + int(xs.max()) + 1),
                 max(y1, CY0 + int(ys.max()) + 1),
             )
+    if getattr(blk, "sfx_cat", "dialogue") != "dialogue":
+        blk.flat = False
+    if getattr(blk, "bubble_box", None):
+        bx0, by0, bx1, by1 = blk.bubble_box
+        inset_x = max(6, int(0.08 * (bx1 - bx0)))
+        inset_y = max(6, int(0.08 * (by1 - by0)))
+        ibx0, iby0 = min(x0, bx0 + inset_x), min(y0, by0 + inset_y)
+        ibx1, iby1 = max(x1, bx1 - inset_x), max(y1, by1 - inset_y)
+        if ibx1 > ibx0 and iby1 > iby0:
+            avail = (
+                max(ibx0, min(avail[0], x0)),
+                max(iby0, min(avail[1], y0)),
+                min(ibx1, max(avail[2], x1)),
+                min(iby1, max(avail[3], y1)),
+            )
+            # If color-component avail didn't expand (e.g. gradient/textured bubble), use the bubble interior
+            if avail == (x0, y0, x1, y1):
+                avail = (ibx0, iby0, ibx1, iby1)
     blk.avail = avail
 
 
@@ -1424,8 +1508,10 @@ def scan_page(page, force=False, prev_page=None, next_page=None):
             return
         with _ocr_lock:
             if page.det_boxes is None or force:  # no separate Detect step was run (or a re-scan was asked for)
-                page.det_boxes = detect_boxes(page.bgr)
-            lines = recognize_boxes(page.bgr, page.det_boxes)
+                hulls = []
+                page.det_boxes = detect_boxes(page.bgr, bubble_hulls_out=hulls)
+                page.bubble_hulls = hulls
+            lines = recognize_boxes(page.bgr, page.det_boxes, bubble_hulls=page.bubble_hulls)
         blocks = group_lines(lines)
         for b in blocks:
             analyze_block(page.bgr, b)
@@ -1462,7 +1548,9 @@ def detect_page(page, force=False):
         if page.det_boxes is not None and not force:
             return page.det_boxes
         with _ocr_lock:
-            page.det_boxes = detect_boxes(page.bgr)
+            hulls = []
+            page.det_boxes = detect_boxes(page.bgr, bubble_hulls_out=hulls)
+            page.bubble_hulls = hulls
         if force:
             page.blocks = None
             page.manual.clear()

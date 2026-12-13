@@ -172,7 +172,10 @@ def sync_blocks_sfx(blocks, sfx_tags=None):
             tag = sfx_tags[bid]
         elif sfx_tags and str(bid) in sfx_tags:
             tag = sfx_tags[str(bid)]
+        existing = b.get("sfx_cat") if isinstance(b, dict) else getattr(b, "sfx_cat", None)
         val = classify_sfx(text, tag)
+        if val == DEFAULT_SFX_CAT and existing in SFX_ROLES and tag is None:
+            val = existing
         if isinstance(b, dict):
             b["sfx_cat"] = val
         else:
