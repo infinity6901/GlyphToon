@@ -473,7 +473,7 @@ def detect_boxes(img, cfg=None):
         else:  # RapidOCR's own text detector (recognition switched off)
             rapid = get_ocr(rec_mode if use_rapid_rec else "rapidocr_v4")
             # Call the detector directly: 1.2.x ignores use_rec=False, and the attribute was renamed in 1.3+
-            det = getattr(rapid, "text_detector", None) or getattr(rapid, "text_det")
+            det = getattr(rapid, "text_detector", None) or rapid.text_det
             res, _ = det(crop)
             for poly in res if res is not None else []:
                 pts = np.array(poly, dtype=np.float32)
