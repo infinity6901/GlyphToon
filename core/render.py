@@ -267,7 +267,7 @@ def erase_page(page, enabled_ids, extra_blocks=()):
 
 
 def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
-                prev_page=None, next_page=None):
+                prev_page=None, next_page=None, layers=False):
     """edits: {block_id: {"text": str, "enabled": bool}}
     extra_blocks: hand-drawn bubble specs; deleted_ids: detected ids to restore."""
     if page.blocks is None:
@@ -390,7 +390,12 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
                     base[y0s:y1s, X0:X1] = cv2.inpaint(region, mask, 3, cv2.INPAINT_TELEA)
 
     img = Image.fromarray(cv2.cvtColor(base, cv2.COLOR_BGR2RGB))
-    draw = ImageDraw.Draw(img)
+    clean_img = img  # the cleaned page, before any lettering is drawn
+    if layers:  # lettering goes on its own transparent layer (PSD export)
+        img = Image.new("RGBA", clean_img.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img, "RGBA")
+    else:
+        draw = ImageDraw.Draw(img)
 
     color_mode = settings.get("color_mode", "auto")
     custom = parse_color(settings.get("color", "#000000"))
@@ -482,7 +487,8 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
                 )
     if top_pad or bot_pad:
         img = img.crop((0, top_pad, W, top_pad + H))
-    return img
+        clean_img = clean_img.crop((0, top_pad, W, top_pad + H))
+    return (clean_img, img) if layers else img
 
 
 def inspect_page(page, settings, edits, extra_blocks=None, deleted_ids=None):

@@ -20,7 +20,8 @@ from urllib.parse import unquote, urlparse, parse_qs
 from . import ocr as ocr_mod
 from . import translate as tmod
 from . import sfx as sfx_mod
-from PIL import ImageFont
+from PIL import Image, ImageFont
+import cv2
 
 from .config import (
     Page, SETTINGS_PATH, OUT_DIR, FONT_DIR, MODELS_DIR,
@@ -38,6 +39,7 @@ from .render import (
     render_page, inspect_page,
 )
 from . import maskedit
+from .psdexport import build_psd
 from .translate import (
     test_connection, translate_with_retry, TranslateCancelled,
 )
@@ -439,6 +441,8 @@ class Handler(BaseHTTPRequestHandler):
         req = json.loads(self._body() or b"{}")
         settings = _render_settings_from(req, list_fonts())
         fmt = req.get("fmt", "png")
+        if fmt == "psd":  # layered files don't belong inside a reading archive
+            fmt = "png"
         items = req.get("pages", [])
         if not items:
             return self._fail("Open some pages first.")
@@ -748,6 +752,18 @@ class Handler(BaseHTTPRequestHandler):
         scan_page(page, prev_page=prev_p, next_page=next_p)
         settings = _render_settings_from(req, list_fonts())
         edits, extra, deleted = _parse_edits(req)
+        if fmt == "psd":
+            clean, text = render_page(page, settings, edits, extra, deleted,
+                                      prev_page=prev_p, next_page=next_p, layers=True)
+            original = Image.fromarray(cv2.cvtColor(page.bgr, cv2.COLOR_BGR2RGB))
+            data = build_psd(original, clean, text)  # PsdExportError is a ValueError -> HTTP 400
+            if save:
+                os.makedirs(OUT_DIR, exist_ok=True)
+                out = unique_path(os.path.join(OUT_DIR, f"{safe_stem(page.name)}_retyped.psd"))
+                with open(out, "wb") as f:
+                    f.write(data)
+                return self._send(200, {"path": out})
+            return self._send(200, data, "image/vnd.adobe.photoshop")
         img = render_page(page, settings, edits, extra, deleted, prev_page=prev_p, next_page=next_p)
         if fmt not in ("png", "jpg", "webp"):
             fmt = "jpg"

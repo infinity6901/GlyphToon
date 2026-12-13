@@ -147,6 +147,11 @@ def main():
             saved = c.json("POST", f"/api/save/{pid}?fmt=png", payload)["path"]
             if not os.path.isfile(saved) or os.path.getsize(saved) < 2000:
                 raise SystemExit(f"FAIL cycle {n}: saved file missing: {saved}")
+            if n == 1:  # layered PSD export must work in the frozen app too
+                psd = c.json("POST", f"/api/save/{pid}?fmt=psd", payload)["path"]
+                with open(psd, "rb") as f:
+                    if f.read(4) != b"8BPS":
+                        raise SystemExit("FAIL PSD export did not write a Photoshop file")
             pages.append((pid, payload))
             print(f"ok  cycle {n}/{a.cycles}  ({len(blocks)} blocks, {time.time() - t:.1f}s)", flush=True)
 

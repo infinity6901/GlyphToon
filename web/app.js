@@ -378,6 +378,7 @@ window.addEventListener('drop',e=>{dragN=0;$('dropOv').classList.remove('on');if
 
 // Keyboard shortcuts (page keys work when not typing in a field)
 window.addEventListener('keydown',e=>{
+  if(e.altKey&&e.key.toLowerCase()==='n'){e.preventDefault();nextUnreviewed();return}
   if(e.key==='Escape'){
     closeSettings();closeHelp();closeCleanCompare();closePanels();
     if(maskEd){closeMaskEditor();return}
@@ -710,6 +711,10 @@ function drawBlocks(){
     const delBtn=document.createElement('button');delBtn.className='ghost sm';delBtn.textContent='Delete';
     delBtn.title=b.manual?'Remove this drawn bubble':'Restore the original lettering here (bubble will not be retyped)';
     delBtn.onclick=e=>{e.stopPropagation();deleteBlock(b)};
+    const rvBtn=document.createElement('button');rvBtn.className='ghost sm rv'+(b.reviewed?' on':'');
+    rvBtn.textContent='OK';rvBtn.title='Mark this bubble as proofread';rvBtn.setAttribute('aria-pressed',!!b.reviewed);
+    rvBtn.onclick=e=>{e.stopPropagation();setReviewed(b,!b.reviewed)};
+    head.appendChild(rvBtn);d.classList.toggle('reviewed',!!b.reviewed);
     if(b.mask_editable&&!b.manual){
       const maskBtn=document.createElement('button');maskBtn.className='ghost sm';
       maskBtn.textContent=b.strokes?`Mask (${b.strokes})`:'Mask';
@@ -720,7 +725,7 @@ function drawBlocks(){
     head.appendChild(ocrBtn);head.appendChild(copyBtn);head.appendChild(delBtn);
     cb.onchange=()=>{pushUndo(pages[cur]);b.enabled=cb.checked;d.classList.toggle('off',!b.enabled);updateBlkCount();syncSeamEdit(b);drawBoxesFor(cur);queue()};
     ta.addEventListener('focus',()=>pushUndo(pages[cur]));
-    ta.oninput=()=>{b.text=ta.value;d.dataset.search=ta.value.toLowerCase();meta.textContent=wordMeta(b.text);autoResize(ta,b);syncSeamEdit(b);queue()};
+    ta.oninput=()=>{if(b.reviewed)setReviewed(b,false,{silent:true});b.text=ta.value;d.dataset.search=ta.value.toLowerCase();meta.textContent=wordMeta(b.text);autoResize(ta,b);syncSeamEdit(b);queue()};
     ta.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();focusNextBlock(ta)}};
     head.onclick=e=>{if(e.target.tagName==='BUTTON'||e.target===cb)return;jump(b)};
     d.dataset.search=(b.text||'').toLowerCase();
@@ -728,6 +733,7 @@ function drawBlocks(){
     autoResize(ta);
   });
   applyBlkFilter();
+  updateReviewUI();
   drawBoxes();
 }
 function escapeHtml(t){
@@ -752,11 +758,53 @@ function deleteBlock(b){
   }
   drawBlocks();queue(0);toast(b.manual?'Drawn bubble removed.':'Original lettering restored there.');
 }
+let reviewOnly=false;
 function applyBlkFilter(){
   const q=($('blkFilter').value||'').trim().toLowerCase();
   document.querySelectorAll('#blocks .blk').forEach(d=>{
-    d.style.display=!q||(d.dataset.search||'').includes(q)?'':'none';
+    const hide=(q&&!(d.dataset.search||'').includes(q))||(reviewOnly&&d.classList.contains('reviewed'));
+    d.style.display=hide?'none':'';
   });
+}
+// ---- proofreading: mark bubbles as checked, jump to the next one that is not
+function reviewable(p){return allBlocks(p).filter(b=>b.enabled&&(b.text||'').trim())}
+function updateReviewUI(){
+  const p=pages[cur],el=$('reviewCount');if(!el)return;
+  const all=p?reviewable(p):[];
+  el.textContent=`Reviewed ${all.filter(b=>b.reviewed).length}/${all.length}`;
+}
+function setReviewed(b,v,{silent=false}={}){
+  b.reviewed=!!v;
+  const d=$('blk'+b.id);
+  if(d){
+    d.classList.toggle('reviewed',b.reviewed);
+    const btn=d.querySelector('button.rv');if(btn){btn.classList.toggle('on',b.reviewed);btn.setAttribute('aria-pressed',b.reviewed)}
+  }
+  updateReviewUI();
+  if(!silent)applyBlkFilter();
+}
+function toggleReviewOnly(force){
+  reviewOnly=force===undefined?!reviewOnly:!!force;
+  $('reviewOnly').classList.toggle('primary',reviewOnly);$('reviewOnly').setAttribute('aria-pressed',reviewOnly);
+  applyBlkFilter();
+}
+function markAllReviewed(v){
+  const p=pages[cur];if(!p)return;
+  reviewable(p).forEach(b=>setReviewed(b,v,{silent:true}));
+  applyBlkFilter();
+}
+function nextUnreviewed(){
+  const p=pages[cur];if(!p){return}
+  const todo=reviewable(p).filter(b=>!b.reviewed);
+  if(!todo.length){toast('Every bubble on this page is proofread.');return}
+  const focused=document.activeElement&&document.activeElement.closest?document.activeElement.closest('.blk'):null;
+  const ids=reviewable(p).map(b=>'blk'+b.id);
+  const from=focused?ids.indexOf(focused.id):-1;
+  const b=todo.find(x=>ids.indexOf('blk'+x.id)>from)||todo[0];
+  const card=$('blk'+b.id);
+  card?.scrollIntoView({block:'center'});
+  card?.querySelector('textarea')?.focus();
+  jump(b);
 }
 $('blkFilter').addEventListener('input',applyBlkFilter);
 async function checkBubbles(){
@@ -1090,7 +1138,7 @@ async function downloadCurrent(){
     status('Preparing download…',true);await ensureScanned(p);
     const fmt=$('fmt').value;
     const blob=await (await api('/api/render/'+p.id+'?fmt='+fmt,{method:'POST',body:payload(p)})).blob();
-    status('');downloadBlob(blob,safeDownloadStem(p.name)+'_retyped.'+(fmt==='jpg'?'jpg':fmt==='webp'?'webp':'png'));
+    status('');downloadBlob(blob,safeDownloadStem(p.name)+'_retyped.'+(fmt==='jpg'?'jpg':fmt==='webp'?'webp':fmt==='psd'?'psd':'png'));
     toast('Download started.');
   }catch(err){status('');toast(err.message)}
   finally{saveBusy=false}
@@ -1132,7 +1180,7 @@ function exportProject(){
     pages:pages.map(p=>{
       normalizePage(p);
       return {name:p.name,
-        blocks:(p.blocks||[]).map(b=>({box:b.box,text:b.text,enabled:b.enabled,orig_text:b.orig_text,sfx_cat:b.sfx_cat,sfx_style:b.sfx_style||'auto',sfx_tilt:b.sfx_tilt,sfx_outline:b.sfx_outline,sfx_shadow:b.sfx_shadow})),
+        blocks:(p.blocks||[]).map(b=>({box:b.box,text:b.text,enabled:b.enabled,reviewed:!!b.reviewed,orig_text:b.orig_text,sfx_cat:b.sfx_cat,sfx_style:b.sfx_style||'auto',sfx_tilt:b.sfx_tilt,sfx_outline:b.sfx_outline,sfx_shadow:b.sfx_shadow})),
         translated:p.translated,
         deletedBoxes:(p.deletedBoxes||[]).map(b=>b.slice()),
         manuals:p.manuals.map(m=>({box:m.box,text:m.text,enabled:m.enabled}))};
@@ -1183,6 +1231,7 @@ async function restoreProject(data){
         if('sfx_tilt' in sb)best.sfx_tilt=sb.sfx_tilt;
         if('sfx_outline' in sb)best.sfx_outline=sb.sfx_outline;
         if('sfx_shadow' in sb)best.sfx_shadow=sb.sfx_shadow;
+        if('reviewed' in sb)best.reviewed=!!sb.reviewed;
       }
     });
     (sp.deletedBoxes||[]).forEach(box=>{
@@ -1233,6 +1282,37 @@ function trSettings(){
     rpm_limit:$('sTrRpm').value===''?10:+$('sTrRpm').value,
   };
 }
+// Known services: picking one only fills the provider + base URL (the key still comes from you / an env var).
+const TR_PRESETS=[
+  {id:'gemini',label:'Google Gemini',provider:'gemini',url:'',hint:'Free key from Google AI Studio. Use the model id shown there.'},
+  {id:'openai',label:'OpenAI',provider:'openai_compat',url:'https://api.openai.com/v1',hint:'Needs an OpenAI API key.'},
+  {id:'anthropic',label:'Anthropic (Claude)',provider:'openai_compat',url:'https://api.anthropic.com/v1',hint:'Uses Anthropic\'s OpenAI-compatible endpoint; needs an Anthropic API key.'},
+  {id:'openrouter',label:'OpenRouter',provider:'openai_compat',url:'https://openrouter.ai/api/v1',hint:'One key, many models; model ids look like vendor/model.'},
+  {id:'groq',label:'Groq',provider:'openai_compat',url:'https://api.groq.com/openai/v1',hint:'Fast hosted open models; free tier is rate limited.'},
+  {id:'deepseek',label:'DeepSeek',provider:'openai_compat',url:'https://api.deepseek.com/v1',hint:'Needs a DeepSeek API key.'},
+  {id:'mistral',label:'Mistral',provider:'openai_compat',url:'https://api.mistral.ai/v1',hint:'Needs a Mistral API key.'},
+  {id:'xai',label:'xAI (Grok)',provider:'openai_compat',url:'https://api.x.ai/v1',hint:'Needs an xAI API key.'},
+  {id:'together',label:'Together AI',provider:'openai_compat',url:'https://api.together.xyz/v1',hint:'Needs a Together API key.'},
+  {id:'ollama',label:'Ollama (this computer)',provider:'openai_compat',url:'http://127.0.0.1:11434/v1',hint:'Local and private. No key needed; model is the name from "ollama list".'},
+  {id:'lmstudio',label:'LM Studio (this computer)',provider:'openai_compat',url:'http://127.0.0.1:1234/v1',hint:'Local and private. Start its local server first. No key needed.'},
+  {id:'custom',label:'Custom OpenAI-compatible URL…',provider:'openai_compat',url:null,hint:'Any server that speaks /chat/completions. Enter its base URL below.'},
+];
+function trPresetFor(provider,url){
+  if(provider==='gemini')return 'gemini';
+  const u=(url||'').replace(/\/+$/,'');
+  const m=TR_PRESETS.find(p=>p.url&&p.url.replace(/\/+$/,'')===u);
+  return m?m.id:'custom';
+}
+function initTrPresets(){
+  const sel=$('sTrPreset');if(!sel||sel.options.length)return;
+  TR_PRESETS.forEach(p=>{const o=document.createElement('option');o.value=p.id;o.textContent=p.label;sel.appendChild(o)});
+  sel.onchange=()=>{
+    const p=TR_PRESETS.find(x=>x.id===sel.value);if(!p)return;
+    $('sTrProvider').value=p.provider;
+    if(p.url!==null&&p.provider!=='gemini')$('sTrBaseUrl').value=p.url;
+    updateTrProviderUI();
+  };
+}
 async function trLoadSettings(){
   try{
     const r=await (await api('/api/settings')).json();
@@ -1253,11 +1333,15 @@ async function trLoadSettings(){
   }catch(e){}
 }
 function updateTrProviderUI(){
+  initTrPresets();
+  const pid=trPresetFor($('sTrProvider').value,$('sTrBaseUrl').value);
+  if($('sTrPreset')){$('sTrPreset').value=pid;$('sTrPresetHint').textContent=(TR_PRESETS.find(x=>x.id===pid)||{}).hint||''}
   const isGemini=$('sTrProvider').value==='gemini';
   $('sTrBaseUrl').disabled=isGemini;
   if(isGemini)$('sTrBaseUrl').placeholder='(used by local provider only)';
 }
 $('sTrProvider').onchange=updateTrProviderUI;
+$('sTrBaseUrl').oninput=updateTrProviderUI;
 $('sTrShowOrig').onchange=e=>{document.body.classList.toggle('hide-orig',!e.target.checked);savePrefs()};
 let trKeyCleared=false;
 function clearTrKey(){
@@ -1330,7 +1414,7 @@ async function translateSingle(p,i){
       if(sfxTags[b.id]!==undefined)b.sfx_cat=sfxTags[b.id];
       if(trans[b.id]!==undefined){
         if(b.orig_text===undefined)b.orig_text=(p.origTextById&&p.origTextById[b.id])||b.text;
-        b.text=trans[b.id];b.translated=true;applied++;
+        b.text=trans[b.id];b.translated=true;b.reviewed=false;applied++;
       }
     });
     const missing=(res.missing||[]).length;

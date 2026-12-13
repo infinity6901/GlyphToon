@@ -160,3 +160,9 @@ def test_sampled_style_finds_fill_colour():
     fill = style.get("fill") if isinstance(style, dict) else getattr(style, "fill", None)
     assert fill is not None
     assert all(abs(int(a) - b) <= 10 for a, b in zip(fill, (200, 30, 30)))
+
+
+def test_a_dropped_in_manga_lama_wins_over_the_downloaded_one():
+    from core import inpaint
+    assert inpaint.LAMA_FILE_PREFERENCE[0] == "lama_manga.onnx"
+    assert "lama_fp32.onnx" in inpaint.LAMA_FILE_PREFERENCE

@@ -391,7 +391,10 @@ def _paste_clamped(page_img, rgba_img, x, y):
     if x1 <= x0 or y1 <= y0:
         return
     crop = rgba_img.crop((x0 - x, y0 - y, x1 - x, y1 - y))
-    page_img.paste(crop, (x0, y0), crop)
+    if page_img.mode == "RGBA":  # transparent text layer: composite, don't blend the alpha twice
+        page_img.alpha_composite(crop, (x0, y0))
+    else:
+        page_img.paste(crop, (x0, y0), crop)
 
 
 def paste_sfx(page_img, image, center, shadow=False):

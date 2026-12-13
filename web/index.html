@@ -97,6 +97,7 @@
         <option value="png">PNG (lossless)</option>
         <option value="jpg">JPG (smaller)</option>
         <option value="webp">WebP (smallest)</option>
+        <option value="psd">PSD (layers: original, cleaned, lettering)</option>
       </select>
       <button onclick="saveCurrent()" id="saveOne" title="Save current page into the output folder">Save page</button>
     </div>
@@ -219,6 +220,12 @@
   </div>
   <div style="padding:10px 16px;border-bottom:1px solid var(--line);flex-shrink:0">
     <input type="text" id="blkFilter" placeholder="Filter bubbles by text…" aria-label="Filter bubbles by text">
+    <div id="reviewBar" style="margin-top:8px;display:flex;gap:4px;align-items:center;flex-wrap:wrap" aria-label="Proofreading">
+      <span id="reviewCount" class="badge" title="Bubbles you have marked as proofread">Reviewed 0/0</span>
+      <button class="ghost sm" id="reviewOnly" onclick="toggleReviewOnly()" aria-pressed="false" title="Show only bubbles you have not proofread yet">Unreviewed only</button>
+      <button class="ghost sm" onclick="nextUnreviewed()" title="Jump to the next bubble you have not proofread (Alt+N)">Next</button>
+      <button class="ghost sm" onclick="markAllReviewed(true)" title="Mark every enabled bubble on this page as proofread">All OK</button>
+    </div>
     <details id="frDetails" style="margin-top:8px">
       <summary style="cursor:pointer;font-size:12px;color:var(--ink2)">Find &amp; replace text…</summary>
       <div class="subbox" style="margin-top:8px">
@@ -402,6 +409,11 @@
     <div class="modal-bd" id="paneTr" style="display:none">
       <div class="subbox">
         <div style="font-size:12px;font-weight:600">Translation provider</div>
+        <div class="field">
+          <label>Service preset</label>
+          <select id="sTrPreset" aria-label="Fill the provider and URL for a known service"></select>
+          <small id="sTrPresetHint"></small>
+        </div>
         <div class="field">
           <label>Provider</label>
           <select id="sTrProvider">

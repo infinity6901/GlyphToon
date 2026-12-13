@@ -15,6 +15,11 @@ erases it and redraws it in any font you choose, with a live preview.
 - Sound effects are recognised and redrawn with their own style (impact, motion, soft, …)
 - Copy a page's text with one click (**Copy page text**), compare flat-fill vs neural cleaning bubble by bubble, and press **?** for keyboard shortcuts
 - **Mask brush**: if the cleaner missed a bit of lettering (or ate artwork), press **Mask** on a bubble card, **Paint** over what should be erased or **Erase** what should be kept. Undo/Reset return to the automatic mask exactly. Split (page-seam) bubbles and hand-drawn boxes are not brushable, and a forced Re-scan discards brush strokes.
+- **PSD export**: choose *PSD (layers)* as the save format to get the untouched page (hidden), the cleaned page and the lettering as separate layers, ready for Photoshop/Krita/GIMP. Pages over 30,000 px per side can't be PSD (use PNG). PSD isn't used inside .cbz exports.
+- **Translation presets**: Settings → Translate has a service preset (Gemini, OpenAI, Anthropic, OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Ollama, LM Studio, custom). It only fills the provider and base URL; your key stays yours.
+- **Proofreading**: tick **OK** on each bubble as you check it (editing a bubble's text clears the tick). *Unreviewed only* hides the finished ones, **Next** / Alt+N jumps to the next unchecked bubble, and ticks are saved in *Backup edits*.
+- **MCP server** (for AI agents): start GlyphToon (`python glyphtoon.py --no-browser`), then register `python scripts/glyphtoon_mcp.py` as a stdio MCP server. Tools: open an image, scan, translate, set text, save (png/jpg/webp/psd). It only talks to a GlyphToon on this computer.
+- **Manga-tuned LaMa / other ONNX models**: put a compatible LaMa export at `models/lama_onnx/lama_manga.onnx` and it is used instead of the downloaded one (delete it to go back). Check any model with `python scripts/inspect_onnx.py model.onnx --image page.png` first; it prints the SHA-256 and the input/output shapes.
 - **Stop** really stops translation: it wakes any retry wait and discards the answer that was in flight
 - Runs locally on your computer; nothing is sent anywhere unless you enable an optional cloud translation provider or download an optional model
 

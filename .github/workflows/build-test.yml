@@ -175,6 +175,7 @@ jobs:
             --add-data "web${SEP}web" \
             --collect-all rapidocr_onnxruntime \
             --collect-all wordninja \
+            --collect-all psd_tools \
             --hidden-import webview \
             glyphtoon.py
       - name: Package

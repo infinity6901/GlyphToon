@@ -180,7 +180,7 @@ def _get_lama_session(device_pref=None):
     pref = (device_pref or cfg.get("ocr_device") or "auto").lower()
     candidates = [
         model_file_path("lama_onnx", fn)
-        for fn in ("lama_fp32.onnx", "lama.onnx")
+        for fn in LAMA_FILE_PREFERENCE
         if os.path.isfile(model_file_path("lama_onnx", fn)) and os.path.getsize(model_file_path("lama_onnx", fn)) > 0
     ]
     if not candidates:
@@ -237,6 +237,9 @@ def _get_migan_session(device_pref=None):
             return None
 
 
+# A manga-tuned LaMa export dropped in as models/lama_onnx/lama_manga.onnx wins over the downloaded
+# general-purpose one; delete the file to go back. (Check it with scripts/inspect_onnx.py first.)
+LAMA_FILE_PREFERENCE = ("lama_manga.onnx", "lama_fp32.onnx", "lama.onnx")
 _inpaint_ort_preloaded = False
 
 
