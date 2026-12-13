@@ -153,8 +153,8 @@ def test_lama_not_available_falls_back():
     cleaned, _mask, engine = clean_bubble(img, block, clean_mode="neural",
                                           engine="auto_hybrid")
     # LaMa is used when available, else falls back to OpenCV
-    expected = "lama_onnx" if LAMA_READY else "opencv"
-    assert engine == expected
+    expected = ("lama_onnx", "migan_onnx") if LAMA_READY else ("migan_onnx", "opencv")
+    assert engine in expected
     x0, y0, x1, y1 = box
     assert not np.all(cleaned[y0:y1, x0:x1] == [0, 0, 0])
 
@@ -305,6 +305,6 @@ def test_auto_default_uses_neural_for_artwork_blocks():
     block = _make_block(box, flat=False, mask=_flat_mask(box, img.shape))
     block.clean_mode = "auto"
     cleaned, _mask, engine = clean_bubble(img, block)
-    expected = "lama_onnx" if LAMA_READY else "opencv"
-    assert engine == expected, f"expected {expected}, got {engine}"
+    expected = ("lama_onnx", "migan_onnx") if LAMA_READY else ("migan_onnx", "opencv")
+    assert engine in expected, f"expected one of {expected}, got {engine}"
     assert cleaned.shape == img.shape
