@@ -463,6 +463,12 @@ def detect_boxes(img, cfg=None):
         if det_mode == "ctd":
             for bx0, by0, bx1, by1 in _ctd_detect_boxes(crop, cfg):
                 add(bx0, by0 + ys, bx1, by1 + ys, "line", lo, hi)
+        elif det_mode == "koharu":
+            from .layout import detect_layout
+            kind = "bubble" if use_rapid_rec else "line"
+            for bx0, by0, bx1, by1, cls, _score in detect_layout(crop):
+                if cls == "text":      # SFX, bubbles and panels are layout hints, not text to read
+                    add(bx0, by0 + ys, bx1, by1 + ys, kind, lo, hi)
         elif det_mode == "ysgyolo":
             model_path = find_ysgyolo_model(cfg)
             if not model_path:

@@ -89,7 +89,7 @@ class Page:
 # ----------------------------------------------------------------------------
 
 DEFAULT_APP_SETTINGS = {
-    "ocr_detector": "rapidocr",       # rapidocr | ctd | ysgyolo
+    "ocr_detector": "rapidocr",       # rapidocr | ctd | ysgyolo | koharu
     "ocr_recognizer": "rapidocr_v4",  # rapidocr_v4 | ppocr_v5_en | ppocr_v5_ko | manga_ocr | vlm
     "ocr_device": "auto",             # auto | gpu | cpu
     "ocr_word_refine": True,

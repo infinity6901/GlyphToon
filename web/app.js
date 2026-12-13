@@ -1504,7 +1504,7 @@ async function translateAllPages(){
 
 // ---- settings
 let appCfg={},modelStatus={},deviceStatus={},appPaths={};
-const DET_SHORT={rapidocr:'RapidOCR',ctd:'CTD',ysgyolo:'YSGYolo'};
+const DET_SHORT={rapidocr:'RapidOCR',ctd:'CTD',ysgyolo:'YSGYolo',koharu:'Koharu'};
 const REC_SHORT={rapidocr_v4:'PP-v4',ppocr_v5_en:'EN v5',ppocr_v5_ko:'KO v5',manga_ocr:'MangaOCR',vlm:'VLM'};
 function updateOcrPill(){
   const d=DET_SHORT[appCfg.ocr_detector]||'RapidOCR', r=REC_SHORT[appCfg.ocr_recognizer]||'PP-v4';
