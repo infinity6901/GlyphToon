@@ -91,6 +91,7 @@ DEFAULT_INPAINT_SETTINGS = {
 _inpaint_cache = {}
 _inpaint_cache_lock = threading.RLock()
 _MAX_CACHE_ENTRIES = 512
+_MAX_CACHE_BYTES = 256 * 1024 * 1024
 _lama_last_error = ""
 
 
@@ -115,9 +116,10 @@ def _cache_get(key):
 
 def _cache_put(key, value):
     with _inpaint_cache_lock:
-        if len(_inpaint_cache) >= _MAX_CACHE_ENTRIES:
-            _inpaint_cache.pop(next(iter(_inpaint_cache)))
         _inpaint_cache[key] = value
+        total = sum(crop.nbytes for crop, _engine in _inpaint_cache.values())
+        while _inpaint_cache and (len(_inpaint_cache) > _MAX_CACHE_ENTRIES or total > _MAX_CACHE_BYTES):
+            total -= _inpaint_cache.pop(next(iter(_inpaint_cache)))[0].nbytes
 
 
 # ----------------------------------------------------------------------------
@@ -470,8 +472,13 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
             use_neural = False
 
     # Force neural off if neither LaMa nor MI-GAN is available
-    if use_neural and _get_lama_session() is None and _get_migan_session() is None:
-        use_neural = False
+    # Ask for the preferred model first: `and` stops there, so the other one is never loaded into VRAM.
+    if use_neural:
+        first, second = _get_lama_session, _get_migan_session
+        if engine in ("auto_hybrid", "migan_onnx"):
+            first, second = second, first
+        if first() is None and second() is None:
+            use_neural = False
 
     # Work on a crop around the bubble
     x0, y0, x1, y1 = block.box
@@ -482,6 +489,9 @@ def clean_bubble(page_bgr, block, clean_mode=None, engine=None, settings=None):
     rx0, ry0, rx1, ry1 = roi
     cx0, cy0 = max(0, x0 - pad), max(0, y0 - pad)
     cx1, cy1 = min(W, x1 + pad), min(H, y1 + pad)
+    if getattr(block, "strokes", None):  # painted areas may reach far outside the text box
+        cx0, cy0 = min(cx0, max(0, rx0 - dilate)), min(cy0, max(0, ry0 - dilate))
+        cx1, cy1 = max(cx1, min(W, rx1 + dilate)), max(cy1, min(H, ry1 + dilate))
     crop = page_bgr[cy0:cy1, cx0:cx1].copy()
 
     # Build mask for this block within the crop (intersect ROI with crop)

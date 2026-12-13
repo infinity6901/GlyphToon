@@ -5,6 +5,8 @@ import os
 import sys
 import threading
 import urllib.request
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 
@@ -25,6 +27,18 @@ MAX_CBZ_ENTRY_BYTES = 150 * 1024 * 1024
 MAX_UPLOAD_BYTES = 60 * 1024 * 1024        # one loose image / font
 MAX_CBZ_BYTES = 250 * 1024 * 1024          # a whole .cbz archive
 MAX_PAGES = 5000                           # pages kept open in memory
+MAX_CBZ_TOTAL_BYTES = 1024 * 1024 * 1024   # all images of one archive, unpacked
+DECODED_CACHE_BYTES = 768 * 1024 * 1024    # decoded pages (+ flat-fill copies) kept in RAM
+DECODED_MIN_PAGES = 4                      # never evict below this (current page and neighbours)
+
+# Settings that change what a scan produces (existing scans are thrown away) and
+# settings that change which models are loaded (sessions are released).
+SCAN_KEYS = (
+    "ocr_detector", "ocr_recognizer", "ocr_word_refine", "ocr_clean_text", "ocr_autocorrect",
+    "ocr_min_score", "ysgyolo_path", "vlm_base_url", "vlm_model", "stitch_seams",
+    "det_conf_thresh", "inpaint_flat_thresh", "det_include_sfx",
+)
+MODEL_KEYS = ("ocr_detector", "ocr_recognizer", "ocr_device", "ysgyolo_path", "inpaint_engine")
 APP_VERSION = "1.4"
 
 # ----------------------------------------------------------------------------
@@ -86,6 +100,53 @@ class Page:
     seam_neighbors: tuple = None  # (prev_id, next_id) used during last scan
     det_boxes: list = None  # stage 1 (Detect) result: [(x0, y0, x1, y1, kind)], None until detected
     bubble_hulls: list = None  # outer speech-bubble boxes from layout detector
+
+
+# ----------------------------------------------------------------------------
+# Decoded page pixels: a webtoon strip is tens of MB once decoded, so only the
+# recently used ones stay in RAM. The compressed upload (Page.raw) is always
+# kept, and Page.bgr decodes it again on demand.
+# ----------------------------------------------------------------------------
+_decoded = OrderedDict()  # id(page) -> (weakref to page, bytes)
+_decoded_lock = threading.RLock()
+
+
+def _remember_decoded(page, arr):
+    with _decoded_lock:
+        key = id(page)
+        _decoded[key] = (weakref.ref(page), 2 * arr.nbytes)  # x2: room for the erase_cache copy
+        _decoded.move_to_end(key)
+        for k in [k for k, (ref, _n) in _decoded.items() if ref() is None]:
+            del _decoded[k]
+        total = sum(n for _ref, n in _decoded.values())
+        while total > DECODED_CACHE_BYTES and len(_decoded) > DECODED_MIN_PAGES:
+            _key, (ref, n) = _decoded.popitem(last=False)
+            total -= n
+            old = ref()
+            if old is not None:
+                old._bgr = None
+                getattr(old, "erase_cache", {}).clear()
+
+
+def _get_bgr(page):
+    arr = page._bgr
+    if arr is None and page.raw:
+        import cv2
+        import numpy as np
+        arr = cv2.imdecode(np.frombuffer(page.raw, np.uint8), cv2.IMREAD_COLOR)
+        page._bgr = arr
+    if arr is not None and page.raw:  # without the upload bytes it could not be rebuilt
+        _remember_decoded(page, arr)
+    return arr
+
+
+def _set_bgr(page, arr):
+    page._bgr = arr
+    if arr is not None and page.raw:
+        _remember_decoded(page, arr)
+
+
+Page.bgr = property(_get_bgr, _set_bgr)
 
 
 # ----------------------------------------------------------------------------

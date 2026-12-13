@@ -99,7 +99,8 @@ class GlyphToon:
         if not page["blocks"]:
             raise ToolError("Nothing to translate: scan the page first (or it has no text).")
         sent = [{"id": b["id"], "text": page["edits"].get(b["id"], b["text"]), "seam_key": b.get("seam_key", "")}
-                for b in page["blocks"] if (page["edits"].get(b["id"], b["text"]) or "").strip()]
+                for b in page["blocks"]
+                if b.get("auto", True) and (page["edits"].get(b["id"], b["text"]) or "").strip()]
         out = self._call("POST", f"/api/translate/{page_id}", {"blocks": sent})
         for k, v in (out.get("translations") or {}).items():
             page["edits"][int(k)] = v
@@ -124,7 +125,8 @@ class GlyphToon:
             if font else fonts[0]
         if chosen is None:
             raise ToolError(f"Unknown font {font!r}. Call glyphtoon_list_fonts.")
-        blocks = [{"id": b["id"], "text": page["edits"].get(b["id"], b["text"]), "enabled": True}
+        blocks = [{"id": b["id"], "text": page["edits"].get(b["id"], b["text"]),
+                   "enabled": b.get("auto", True) or b["id"] in page["edits"]}
                   for b in page["blocks"]]
         out = self._call("POST", f"/api/save/{page_id}?fmt={format}",
                          {"font_id": chosen["id"], "settings": {}, "blocks": blocks})

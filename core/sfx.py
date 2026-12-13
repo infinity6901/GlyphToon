@@ -141,19 +141,24 @@ def classify_sfx(text, llm_tag=None):
     toks = _norm_tokens(text)
     if not toks:
         return DEFAULT_SFX_CAT
-    for tok in toks:
-        for cand in _squash_repeats(tok):
-            if cand in _EN_SFX:
-                return _EN_SFX[cand]
-            if cand in _KO_SFX:
-                return _KO_SFX[cand]
-    # Short standalone Korean SFX with minor OCR suffix/elongation (only when whole text is short <= 6 chars)
-    joined = "".join(toks)
-    if len(toks) <= 2 and len(joined) <= 6:
-        for stem, role in _KO_SFX.items():
-            if len(stem) >= 2 and stem in joined:
-                return role
+    # Every word has to be a sound effect: "LOCK" is one, "LOCK THE DOOR" is dialogue.
+    roles = [_token_role(tok) for tok in toks]
+    if all(roles):
+        return roles[0]
     return DEFAULT_SFX_CAT
+
+
+def _token_role(tok):
+    for cand in _squash_repeats(tok):
+        if cand in _EN_SFX:
+            return _EN_SFX[cand]
+        if cand in _KO_SFX:
+            return _KO_SFX[cand]
+    # Korean SFX with a minor OCR suffix / elongation: at most two extra characters
+    for stem, role in _KO_SFX.items():
+        if len(stem) >= 2 and stem in tok and len(tok) <= len(stem) + 2:
+            return role
+    return None
 
 
 def is_sfx(text, llm_tag=None):
