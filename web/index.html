@@ -120,6 +120,7 @@
       <button id="mRes" class="on" onclick="setMode('res')" aria-pressed="true">Result</button>
       <button id="mCmp" onclick="setMode('cmp')" aria-pressed="false" title="Drag the divider to compare original and result">Compare</button>
       <button id="mOrig" onclick="setMode('orig')" aria-pressed="false">Original + boxes</button>
+      <button id="mClean" onclick="setMode('clean')" aria-pressed="false" title="The page with the old text removed (run Inpaint first)">Cleaned</button>
     </div>
     <div class="seg" role="group" aria-label="Scroll mode" title="Switch between continuous manhwa scroll and single page">
       <button id="vScroll" class="on" onclick="setViewMode('scroll')" aria-pressed="true">Scroll</button>
@@ -150,27 +151,33 @@
 
     <div class="sep"></div>
 
-    <button class="sm" onclick="rescan()" title="Re-run OCR on this page">
-      <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-      Re-scan
-    </button>
-    <button class="sm primary" id="btnProcOne" onclick="processCurrentPage()" title="Scan &amp; render the current page">
+    <div class="seg" id="workMode" role="group" aria-label="Work mode">
+      <button id="wmScan" class="on" onclick="setWorkMode('scanlation')" aria-pressed="true" title="Scanlation: detect, read, translate, clean and retype">Scanlation</button>
+      <button id="wmFont" onclick="setWorkMode('font')" aria-pressed="false" title="Font Changer: keep the original words and only change how they look (no translation step)">Font Changer</button>
+    </div>
+    <div class="pipeline" role="group" aria-label="Pipeline stages for this page">
+      <button class="sm stage" id="stDetect" onclick="stageDetect()" title="Stage: find where the text is (no reading yet)"><span class="n">1</span>Detect</button>
+      <button class="sm stage" id="stScan" onclick="stageScan()" title="Stage: read the detected text (OCR)"><span class="n">2</span>Scan</button>
+      <button class="sm stage only-scanlation" id="btnTrPage" onclick="translatePage()" title="Stage: translate this page's enabled bubbles (click again to stop)"><span class="n">3</span>Translate</button>
+      <button class="sm stage" id="stInpaint" onclick="stageInpaint()" title="Stage: erase the old text and fill in the background"><span class="n" id="nInpaint">4</span>Inpaint</button>
+    </div>
+    <button class="sm primary" id="btnProcOne" onclick="processCurrentPage()" title="Run every stage for this page, then letter it">
       <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
       Process Page
     </button>
-    <button class="sm" id="btnProcAll" onclick="processAllPages()" title="Scan &amp; pre-render all loaded pages">
+    <button class="sm" id="btnProcAll" onclick="processAllPages()" title="Run every stage for all loaded pages (click again to stop)">
       <svg viewBox="0 0 24 24"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>
       Process All
+    </button>
+    <button class="sm" onclick="rescan()" title="Throw away this page's detection and scan and do both again">
+      <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      Re-scan
     </button>
     <button class="sm" id="btnAddBubble" onclick="toggleAddBubble()" aria-pressed="false" title="Draw a box around a missed bubble on the Original view, then type its text">
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
       Add bubble
     </button>
-    <button class="sm" id="btnTrPage" onclick="translatePage()" title="Translate this page's enabled bubbles (Korean &rarr; English)">
-      <svg viewBox="0 0 24 24"><path d="M8 13.876V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-3.124m0 0L10.414 13.07a1 1 0 0 0-1.414 0l-4.244 4.243a1 1 0 0 0 1.414 1.414L10 14.414V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.586m0 0L15.586 13.07a1 1 0 0 0-1.414 0l-4.244 4.243a1 1 0 0 0 1.414 1.414L15 14.414V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-3.124"/></svg>
-      Translate Page
-    </button>
-    <button class="sm" id="btnTrAll" onclick="translateAllPages()" title="Translate every untranslated scanned page">
+    <button class="sm only-scanlation" id="btnTrAll" onclick="translateAllPages()" title="Translate every untranslated scanned page">
       <svg viewBox="0 0 24 24"><path d="M5 3v4a2 2 0 0 0 2 2h4v10a2 2 0 0 0 2 2h4V7h-4a2 2 0 0 0-2 2V3zm2 14h4v-4h-4zm14-8h-4V7h4z"/></svg>
       Translate All
     </button>

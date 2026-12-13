@@ -410,106 +410,121 @@ def _recognize_box_crop(crop, cfg, rapid_ocr=None):
     if rec_mode == "vlm":
         return _vlm_recognize_crop(crop, cfg)
     ocr = rapid_ocr or get_ocr(rec_mode)
-    res = recognize_crop(ocr, crop)
+    res = recognize_line(ocr, crop)
     return res if res is not None else ("", 0.0)
 
 
-def detect_lines(img, cfg=None):
-    """Run OCR over the page using the selected detector & recognizer. Tall webtoon strips are tiled."""
+def _iou(a, b):
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / max(1, union)
+
+
+def _tiles(H, W):
+    """(y_start, y_end, lo, hi) windows over the page; tall webtoon strips are cut into overlapping tiles.
+    Boxes that touch a tile's inner edge (outside lo..hi) belong to the neighbouring tile."""
+    TILE, OVL = min(1400, max(1000, int(W * 1.5))), 360
+    if H <= TILE + OVL:
+        return [(0, H, -1e9, 1e9)]
+    out, y = [], 0
+    while True:
+        y1 = min(H, y + TILE)
+        out.append((y, y1, -1e9 if y == 0 else y + 4, 1e9 if y1 == H else y1 - 4))
+        if y1 == H:
+            return out
+        y += TILE - OVL
+
+
+def detect_boxes(img, cfg=None):
+    """Stage 1 - DETECT: find where the text is, without reading it.
+    Returns [(x0, y0, x1, y1, kind)] in page coordinates; kind is 'line' (one text line) or 'bubble'
+    (a whole bubble that holds several lines, from the YSGYolo detector)."""
     cfg = cfg or load_app_settings()
     det_mode = cfg.get("ocr_detector", "rapidocr")
+    rec_mode = cfg.get("ocr_recognizer", "rapidocr_v4")
+    use_rapid_rec = rec_mode in ("rapidocr_v4", "ppocr_v5_en", "ppocr_v5_ko")
+    H, W = img.shape[:2]
+    boxes = []
+
+    def add(x0, y0, x1, y1, kind, lo, hi):
+        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+        if x1 - x0 < 10 or y1 - y0 < 8 or y0 < lo or y1 > hi:
+            return
+        for ex in boxes:  # the same text seen from two overlapping tiles
+            if ex[4] == kind and _iou(ex, (x0, y0, x1, y1)) >= 0.45:
+                return
+        boxes.append((x0, y0, x1, y1, kind))
+
+    for ys, ye, lo, hi in _tiles(H, W):
+        crop = img[ys:ye]
+        ch, cw = crop.shape[:2]
+        if det_mode == "ctd":
+            for bx0, by0, bx1, by1 in _ctd_detect_boxes(crop, cfg):
+                add(bx0, by0 + ys, bx1, by1 + ys, "line", lo, hi)
+        elif det_mode == "ysgyolo":
+            model_path = find_ysgyolo_model(cfg)
+            if not model_path:
+                raise RuntimeError("YSGYolo detector selected, but no .onnx model is configured in Settings.")
+            kind = "bubble" if use_rapid_rec else "line"
+            for bx0, by0, bx1, by1 in _ysgyolo_detect_bubbles(crop, model_path):
+                add(bx0, by0 + ys, bx1, by1 + ys, kind, lo, hi)
+        else:  # RapidOCR's own text detector (recognition switched off)
+            rapid = get_ocr(rec_mode if use_rapid_rec else "rapidocr_v4")
+            # rapidocr_onnxruntime 1.2.x ignores use_rec=False, so call its detector directly
+            res, _ = rapid.text_detector(crop)
+            for poly in res if res is not None else []:
+                pts = np.array(poly, dtype=np.float32)
+                x0, y0 = int(max(0, pts[:, 0].min())), int(max(0, pts[:, 1].min()))
+                x1, y1 = int(min(cw, pts[:, 0].max())), int(min(ch, pts[:, 1].max()))
+                add(x0, y0 + ys, x1, y1 + ys, "line", lo, hi)
+    boxes.sort(key=lambda b: (b[1], b[0]))
+    return boxes
+
+
+def recognize_boxes(img, boxes, cfg=None):
+    """Stage 2 - SCAN (OCR): read the text inside already-detected boxes. Returns [Line]."""
+    cfg = cfg or load_app_settings()
     rec_mode = cfg.get("ocr_recognizer", "rapidocr_v4")
     min_score = float(cfg.get("ocr_min_score", 0.45))
     use_rapid_rec = rec_mode in ("rapidocr_v4", "ppocr_v5_en", "ppocr_v5_ko")
     rapid_ocr = get_ocr(rec_mode if use_rapid_rec else "rapidocr_v4")
-
     H, W = img.shape[:2]
-    TILE, OVL = min(1400, max(1000, int(W * 1.5))), 360
     lines = []
 
-    def add_line(x0, y0, x1, y1, text, score, lo, hi):
+    def add_line(x0, y0, x1, y1, text, score):
         text = str(text).strip()
         if not text or score < min_score or _is_noise_text(text):
             return
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
         if x1 - x0 < 10 or y1 - y0 < 8:
             return
-        if y0 < lo or y1 > hi:
-            return
-        # Deduplicate overlapping detections from adjacent tiles by IoU, keeping higher score
-        area = max(1, (x1 - x0) * (y1 - y0))
-        for idx, ex in enumerate(lines):
-            ex0, ey0, ex1, ey1 = ex.box
-            ix = max(0, min(x1, ex1) - max(x0, ex0))
-            iy = max(0, min(y1, ey1) - max(y0, ey0))
-            if ix > 0 and iy > 0:
-                inter = ix * iy
-                earea = max(1, (ex1 - ex0) * (ey1 - ey0))
-                if inter / max(1, area + earea - inter) >= 0.45:
-                    if float(score) > ex.score:
-                        lines[idx] = Line((x0, y0, x1, y1), text, float(score))
-                    return
+        for idx, ex in enumerate(lines):  # same line read twice (e.g. a bubble box and a line box)
+            if _iou(ex.box, (x0, y0, x1, y1)) >= 0.45:
+                if float(score) > ex.score:
+                    lines[idx] = Line((x0, y0, x1, y1), text, float(score))
+                return
         lines.append(Line((x0, y0, x1, y1), text, float(score)))
 
-    def run(crop, yoff, lo, hi):
-        ch, cw = crop.shape[:2]
-        if det_mode == "ctd":
-            for bx0, by0, bx1, by1 in _ctd_detect_boxes(crop, cfg):
-                sub = crop[by0:by1, bx0:bx1]
-                if sub.size == 0:
-                    continue
-                txt, sc = _recognize_box_crop(sub, cfg, rapid_ocr)
-                add_line(bx0, by0 + yoff, bx1, by1 + yoff, txt, sc, lo, hi)
-            return
-        if det_mode == "ysgyolo":
-            model_path = find_ysgyolo_model(cfg)
-            if not model_path:
-                raise RuntimeError("YSGYolo detector selected, but no .onnx model is configured in Settings.")
-            for bx0, by0, bx1, by1 in _ysgyolo_detect_bubbles(crop, model_path):
-                sub = crop[by0:by1, bx0:bx1]
-                if sub.size == 0:
-                    continue
-                if use_rapid_rec:
-                    res, _ = rapid_ocr(sub)
-                    for poly, text, score in res or []:
-                        pts = np.array(poly, dtype=np.float32)
-                        lx0, ly0 = pts.min(0)
-                        lx1, ly1 = pts.max(0)
-                        add_line(bx0 + lx0, by0 + ly0 + yoff, bx0 + lx1, by0 + ly1 + yoff,
-                                 text, float(score), lo, hi)
-                else:
-                    txt, sc = _recognize_box_crop(sub, cfg, rapid_ocr)
-                    add_line(bx0, by0 + yoff, bx1, by1 + yoff, txt, sc, lo, hi)
-            return
-        # Default: RapidOCR detector
-        res, _ = rapid_ocr(crop)
-        for poly, text, score in res or []:
-            try:
-                score = float(score)
-            except Exception:
-                score = 1.0
-            pts = np.array(poly, dtype=np.float32)
-            x0, y0 = int(max(0, pts[:, 0].min())), int(max(0, pts[:, 1].min()))
-            x1, y1 = int(min(cw, pts[:, 0].max())), int(min(ch, pts[:, 1].max()))
-            if not use_rapid_rec:
-                sub = crop[y0:y1, x0:x1]
-                if sub.size == 0:
-                    continue
-                text, score = _recognize_box_crop(sub, cfg, rapid_ocr)
-            add_line(x0, y0 + yoff, x1, y1 + yoff, text, score, lo, hi)
-
-    if H <= TILE + OVL:
-        run(img, 0, -1e9, 1e9)
-    else:
-        y = 0
-        while True:
-            y1 = min(H, y + TILE)
-            lo = -1e9 if y == 0 else y + 4
-            hi = 1e9 if y1 == H else y1 - 4
-            run(img[y:y1], y, lo, hi)
-            if y1 == H:
-                break
-            y += TILE - OVL
+    for x0, y0, x1, y1, kind in boxes:
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+        sub = img[y0:y1, x0:x1]
+        if sub.size == 0:
+            continue
+        if kind == "bubble" and use_rapid_rec:  # several lines inside: let RapidOCR split and read them
+            res, _ = rapid_ocr(sub)
+            for poly, text, score in res or []:
+                pts = np.array(poly, dtype=np.float32)
+                lx0, ly0 = pts.min(0)
+                lx1, ly1 = pts.max(0)
+                add_line(x0 + lx0, y0 + ly0, x0 + lx1, y0 + ly1, text, float(score))
+            continue
+        # one line: a little context around the box helps the recognizer on tight detections
+        px, py = 2, 2
+        padded = img[max(0, y0 - py):min(H, y1 + py), max(0, x0 - px):min(W, x1 + px)]
+        text, score = _recognize_box_crop(padded, cfg, rapid_ocr)
+        add_line(x0, y0, x1, y1, text, score)
 
     do_refine = cfg.get("ocr_word_refine", True) and use_rapid_rec and rec_mode != "ppocr_v5_ko"
     do_clean = cfg.get("ocr_clean_text", True) and rec_mode not in ("ppocr_v5_ko", "manga_ocr")
@@ -522,7 +537,14 @@ def detect_lines(img, cfg=None):
             l.text = clean_ocr_text(l.text)
         if do_autocorrect:
             l.text = autocorrect_english(l.text)
+    lines.sort(key=lambda l: (l.box[1], l.box[0]))
     return lines
+
+
+def detect_lines(img, cfg=None):
+    """Detect + read in one go (what scan_page does when no separate Detect step was run)."""
+    cfg = cfg or load_app_settings()
+    return recognize_boxes(img, detect_boxes(img, cfg), cfg)
 
 
 def ocr_region(img, box, cfg=None):
@@ -857,6 +879,22 @@ def recognize_crop(ocr, crop):
     except Exception:
         pass
     return None
+
+
+def recognize_line(ocr, crop):
+    """Recognize one detected text line. Returns (text, score) or None.
+    rapidocr_onnxruntime 1.2.x ignores use_det=False, so its recognizer is called directly."""
+    for attr in ("text_recognizer", "text_rec"):
+        rec = getattr(ocr, attr, None)
+        if rec is None:
+            continue
+        try:
+            r, _ = rec([crop])
+            if r and r[0]:
+                return str(r[0][0]), float(r[0][1])
+        except Exception:
+            pass
+    return recognize_crop(ocr, crop)
 
 
 def refine_line_ocr(img, line, ocr):
@@ -1378,7 +1416,9 @@ def scan_page(page, force=False, prev_page=None, next_page=None):
         if page.blocks is not None and not force:
             return
         with _ocr_lock:
-            lines = detect_lines(page.bgr)
+            if page.det_boxes is None or force:  # no separate Detect step was run (or a re-scan was asked for)
+                page.det_boxes = detect_boxes(page.bgr)
+            lines = recognize_boxes(page.bgr, page.det_boxes)
         blocks = group_lines(lines)
         for b in blocks:
             analyze_block(page.bgr, b)
@@ -1406,3 +1446,18 @@ def scan_page(page, force=False, prev_page=None, next_page=None):
         page.seam_neighbors = neighbors
         page.manual.clear()
         page.erase_cache.clear()
+
+
+def detect_page(page, force=False):
+    """Stage 1 on a page: find the text boxes and keep them, so Scan can read them without detecting again.
+    Re-running with force=True replaces the boxes (and invalidates any earlier scan)."""
+    with _lock_for_page(page.id):
+        if page.det_boxes is not None and not force:
+            return page.det_boxes
+        with _ocr_lock:
+            page.det_boxes = detect_boxes(page.bgr)
+        if force:
+            page.blocks = None
+            page.manual.clear()
+            page.erase_cache.clear()
+        return page.det_boxes

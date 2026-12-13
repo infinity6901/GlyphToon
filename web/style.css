@@ -389,3 +389,14 @@ small{color:var(--mute);font-size:11.5px;line-height:1.4}
 .blk.reviewed{border-color:var(--ok)}
 .blk.reviewed .blk-num::after{content:" ✓";color:var(--ok)}
 button.rv.on{background:var(--ok);border-color:var(--ok);color:#fff}
+
+/* pipeline stages + work mode */
+.pipeline{display:inline-flex;gap:2px;align-items:center}
+.pipeline .stage{display:inline-flex;align-items:center;gap:5px}
+.pipeline .stage .n{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;font-size:10px;font-weight:700;
+  background:var(--line);color:var(--ink2)}
+.pipeline .stage.done .n{background:var(--ok);color:#fff}
+.pipeline .stage.done .n::before{content:"✓"}
+.pipeline .stage.done .n span{display:none}
+body.mode-font .only-scanlation{display:none !important}
+.bx.det{border-style:dashed;pointer-events:none;opacity:.8}

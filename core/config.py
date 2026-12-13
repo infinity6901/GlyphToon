@@ -81,6 +81,7 @@ class Page:
     entry: str = None
     manual: dict = field(default_factory=dict)  # box tuple -> analyzed Block drawn by hand
     seam_neighbors: tuple = None  # (prev_id, next_id) used during last scan
+    det_boxes: list = None  # stage 1 (Detect) result: [(x0, y0, x1, y1, kind)], None until detected
 
 
 # ----------------------------------------------------------------------------

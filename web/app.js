@@ -24,6 +24,7 @@ function setProgressIndet(on){const w=$('prog');if(!w)return;w.style.display=on?
 async function api(path,opt){const r=await fetch(path,opt);if(!r.ok){let m='Request failed';try{m=(await r.json()).error||m}catch(e){}throw new Error(m)}return r}
 
 // ---- remembered preferences (font, look, format, theme) in this browser
+let workMode='scanlation';   // 'scanlation' | 'font' (Font Changer has no translate step)
 function loadPrefs(){try{return JSON.parse(localStorage.getItem('glyph-prefs')||'{}')||{}}catch(e){return{}}}
 function savePrefs(){
   try{
@@ -33,7 +34,7 @@ function savePrefs(){
       size:$('size').value,spacing:$('spacing').value,bold:$('bold').value,
       colorMode:$('colorMode').value,color:$('color').value,upper:$('upper').checked,
       fmt:$('fmt').value,theme:document.documentElement.dataset.theme||null,
-      favs:[...fontFavs],favOnly:favOnly,showOrig:$('sTrShowOrig')?$('sTrShowOrig').checked:true}));
+      workMode:workMode,favs:[...fontFavs],favOnly:favOnly,showOrig:$('sTrShowOrig')?$('sTrShowOrig').checked:true}));
   }catch(e){}
 }
 function applyPrefs(){
@@ -43,6 +44,7 @@ function applyPrefs(){
   if(p.colorMode)$('colorMode').value=p.colorMode; if(p.color)$('color').value=p.color;
   if('upper' in p)$('upper').checked=!!p.upper;
   if(p.fmt)$('fmt').value=p.fmt;
+  workMode=p.workMode==='font'?'font':'scanlation';
   if(p.theme)document.documentElement.dataset.theme=p.theme;
   fontFavs=new Set(Array.isArray(p.favs)?p.favs:[]);
   favOnly=!!p.favOnly;
@@ -263,6 +265,10 @@ function updateSlotVisual(i){
     }else{
       top.style.display='none';h.style.display='none';
     }
+  }else if(mode==='clean'){
+    const want=p.cleanUrl||origUrl;
+    if(im.getAttribute('src')!==want)im.src=want;
+    top.style.display='none';h.style.display='none';
   }else{
     if(im.getAttribute('src')!==origUrl)im.src=origUrl;
     top.style.display='none';h.style.display='none';
@@ -515,24 +521,35 @@ async function renderToPreview(p,idx){
   if(old)URL.revokeObjectURL(old);
   updateSlotVisual(i);
 }
+// One page through every stage of the current work mode. Translation trouble never blocks the render.
+async function runPipeline(p,i){
+  await ensureScanned(p,i);
+  if(workMode==='scanlation'&&!p.translated&&reviewable(p).length){
+    try{await translateSingle(p,i)}
+    catch(err){
+      if(trAbort||batchAbort)throw err;
+      toast('Translation skipped: '+err.message,6000);   // keep going with the original text
+    }
+  }
+  await renderToPreview(p,i);
+}
 async function processCurrentPage(){
   if(cur<0){toast('Open a page first.');return}
   if(fontId==null){toast('Pick a font first.');return}
   const i=cur, p=pages[i];
   try{
     status('Processing page…',true);
-    await ensureScanned(p,i);
-    drawPages();drawBlocks();
-    await renderToPreview(p,i);
+    await runPipeline(p,i);
+    drawPages();drawBlocks();updateStageUI();
     setMode('res',true);
     status('');toast(`Processed ${p.name.split('/').pop()}`);
-  }catch(err){status('');toast(err.message)}
+  }catch(err){status('');if(!/stopped/i.test(err.message))toast(err.message)}
 }
 async function processAllPages(){
-  if(batchRunning){batchAbort=true;return}
+  if(batchRunning){batchAbort=true;if(trRunning||trPageRunning||trCtl)stopTranslating();return}
   if(!pages.length){toast('Open some pages first.');return}
   if(fontId==null){toast('Pick a font first.');return}
-  batchRunning=true;batchAbort=false;
+  batchRunning=true;batchAbort=false;trAbort=false;
   const btn=$('btnProcAll'), origHtml=btn.innerHTML;
   btn.classList.add('danger');btn.textContent='Stop';
   setProgress(0);
@@ -542,19 +559,19 @@ async function processAllPages(){
       if(batchAbort)break;
       const p=pages[i];
       status(`Processing ${i+1}/${pages.length}: ${p.name.split('/').pop()}…`,true);
-      await ensureScanned(p,i);
-      await renderToPreview(p,i);
+      await runPipeline(p,i);
       done++;
       setProgress(done/pages.length*100);
       drawPages();drawBoxesFor(i);
-      if(i===cur)drawBlocks();
+      if(i===cur){drawBlocks();updateStageUI()}
     }
     status('');
     toast(batchAbort?`Stopped after ${done}/${pages.length} pages.`:`Processed all ${done} page(s).`,5000);
   }catch(err){
-    status('');toast(err.message);
+    status('');if(!batchAbort&&!/stopped/i.test(err.message))toast(err.message);
+    else toast(`Stopped after ${done}/${pages.length} pages.`,5000);
   }finally{
-    batchRunning=false;batchAbort=false;
+    batchRunning=false;batchAbort=false;trAbort=false;
     btn.classList.remove('danger');btn.innerHTML=origHtml;
     setTimeout(()=>setProgress(null),350);
   }
@@ -734,6 +751,7 @@ function drawBlocks(){
   });
   applyBlkFilter();
   updateReviewUI();
+  updateStageUI();
   drawBoxes();
 }
 function escapeHtml(t){
@@ -894,7 +912,17 @@ function drawBoxesFor(i){
   const slot=$('slot-'+i), p=pages[i];
   if(!slot)return;
   slot.querySelectorAll('.bx').forEach(x=>x.remove());
-  if(!p||!p.blocks||mode!=='orig')return;
+  if(!p||mode!=='orig')return;
+  if(!p.scanned&&p.detBoxes){   // stage 1 done, stage 2 not yet: show the raw detections
+    p.detBoxes.forEach((bx,k)=>{
+      const d=document.createElement('div');d.className='bx det';d.title='Detected text box '+(k+1);
+      const [x0,y0,x1,y1]=bx;
+      d.style.cssText=`left:${x0/p.w*100}%;top:${y0/p.h*100}%;width:${(x1-x0)/p.w*100}%;height:${Math.max(1,y1-y0)/p.h*100}%`;
+      slot.appendChild(d);
+    });
+    return;
+  }
+  if(!p.blocks)return;
   allBlocks(p).forEach(b=>{
     const d=document.createElement('div');d.id=`bx-${i}-${b.id}`;
     d.className='bx'+(b.enabled?'':' off')+(b.manual?' manual':'');
@@ -920,7 +948,7 @@ function payloadObj(p,idx){
     deleted:p.deletedIds};
 }
 function payload(p,idx){return JSON.stringify(payloadObj(p,idx))}
-function queue(ms=220){clearTimeout(timer);timer=setTimeout(render,ms)}
+function queue(ms=220){if(cur>=0&&pages[cur])pages[cur].cleanStale=true;clearTimeout(timer);timer=setTimeout(render,ms)}
 async function render(){
   const i=cur, p=pages[i];if(!p||!p.scanned||fontId==null)return;
   const n=++renderN;status('Rendering…',true);
@@ -945,10 +973,12 @@ function setMode(m,keep=false){
   $('mRes').classList.toggle('on',m==='res');$('mRes').setAttribute('aria-pressed',m==='res');
   $('mCmp').classList.toggle('on',m==='cmp');$('mCmp').setAttribute('aria-pressed',m==='cmp');
   $('mOrig').classList.toggle('on',m==='orig');$('mOrig').setAttribute('aria-pressed',m==='orig');
+  $('mClean').classList.toggle('on',m==='clean');$('mClean').setAttribute('aria-pressed',m==='clean');
   $('cmpCtl').classList.toggle('on',m==='cmp');
   if(m!=='orig'&&addBubble)toggleAddBubble(false);
   pages.forEach((_,i)=>updateSlotVisual(i));
   drawBoxesAll();
+  if(m==='clean'&&cur>=0&&pages[cur]&&pages[cur].scanned&&(!pages[cur].cleanUrl||pages[cur].cleanStale))stageInpaint({stay:true});
   if(!keep&&(m==='res'||m==='cmp')&&cur>=0&&pages[cur]&&pages[cur].preview&&pages[cur].stale)queue(0);
 }
 $('cmpRange').addEventListener('input',applyCompare);
@@ -1369,11 +1399,10 @@ async function translatePage(){
   if(trPageRunning||trRunning){stopTranslating();return}   // the button doubles as Stop
   if(cur<0){toast('Open a page first.');return}
   const p=pages[cur];
-  if(!p.scanned && !(p.manuals&&p.manuals.length)){toast('Scan the page first.');return}
   const btn=$('btnTrPage'),orig=btn.innerHTML;
   trPageRunning=true;trAbort=false;
   btn.classList.add('danger');btn.textContent='Stop translating';
-  try{await translateSingle(p,cur)}
+  try{await ensureScanned(p,cur);drawBlocks();await translateSingle(p,cur)}
   catch(err){if(trAbort)toast('Translation stopped.')}
   finally{trPageRunning=false;trAbort=false;btn.classList.remove('danger');btn.innerHTML=orig}
 }
@@ -1679,6 +1708,7 @@ async function saveSettings(){
 }
 
 applyPrefs();
+setWorkMode(workMode,{silent:true});
 updateNav();
 loadFonts();
 loadAppSettings();
@@ -1800,3 +1830,61 @@ $('maskSize').oninput=updateMaskRing;
 $('maskUndo').onclick=()=>maskSend({op:'undo'});
 $('maskReset').onclick=()=>maskSend({op:'reset'});
 $('maskDone').onclick=closeMaskEditor;
+
+
+// ---- pipeline stages (Detect -> Scan -> Translate -> Inpaint) and work mode
+function setWorkMode(m,{silent=false}={}){
+  workMode=m==='font'?'font':'scanlation';
+  document.body.classList.toggle('mode-font',workMode==='font');
+  $('wmScan').classList.toggle('on',workMode==='scanlation');$('wmScan').setAttribute('aria-pressed',workMode==='scanlation');
+  $('wmFont').classList.toggle('on',workMode==='font');$('wmFont').setAttribute('aria-pressed',workMode==='font');
+  $('nInpaint').textContent=workMode==='font'?'3':'4';
+  savePrefs();
+  if(!silent)toast(workMode==='font'?'Font Changer: keeps the original words, no translation step.':'Scanlation: detect, read, translate, clean and retype.',3500);
+}
+function updateStageUI(){
+  const p=cur>=0?pages[cur]:null;
+  const set=(id,v)=>{const e=$(id);if(e)e.classList.toggle('done',!!v)};
+  set('stDetect',p&&(p.detected||p.scanned));
+  set('stScan',p&&p.scanned);
+  set('btnTrPage',p&&p.translated);
+  set('stInpaint',p&&p.cleanUrl&&!p.cleanStale);
+}
+async function stageDetect(){
+  if(cur<0){toast('Open a page first.');return}
+  const i=cur,p=pages[i];
+  if(p.scanned){setMode('orig');toast('Already detected and scanned. Showing the boxes; Re-scan starts over.');return}
+  try{
+    status('Detecting text…',true);
+    const r=await (await api('/api/detect/'+p.id,{method:'POST',body:JSON.stringify({force:false})})).json();
+    p.detBoxes=r.boxes;p.detected=true;
+    status('');setMode('orig');drawBoxesFor(i);updateStageUI();
+    toast(`Detected ${r.boxes.length} text box${r.boxes.length===1?'':'es'} (not read yet — press Scan).`);
+  }catch(err){status('');toast('Detect failed: '+err.message)}
+}
+async function stageScan(){
+  if(cur<0){toast('Open a page first.');return}
+  const i=cur,p=pages[i];
+  if(p.scanned){setMode('orig');toast('Already scanned. Re-scan starts over.');return}
+  try{
+    await ensureScanned(p,i);
+    status('');drawPages();drawBlocks();setMode('orig');drawBoxesFor(i);updateStageUI();
+    toast(`Read ${p.blocks.length} bubble${p.blocks.length===1?'':'s'}.`);
+  }catch(err){status('');toast('Scan failed: '+err.message)}
+}
+async function stageInpaint({stay=false}={}){
+  if(cur<0){toast('Open a page first.');return}
+  if(fontId==null){toast('Pick a font first.');return}
+  const i=cur,p=pages[i];
+  try{
+    await ensureScanned(p,i);drawPages();drawBlocks();
+    status('Inpainting…',true);
+    const blob=await (await api('/api/render/'+p.id+'?fmt=jpg&stage=clean',{method:'POST',body:payload(p,i)})).blob();
+    const old=p.cleanUrl;p.cleanUrl=URL.createObjectURL(blob);p.cleanStale=false;
+    if(old)URL.revokeObjectURL(old);
+    status('');
+    if(!stay&&mode!=='clean')setMode('clean');else updateSlotVisual(i);
+    updateStageUI();
+    if(!stay)toast('Old text removed. Switch to Result to see the retyped page.');
+  }catch(err){status('');toast('Inpaint failed: '+err.message)}
+}

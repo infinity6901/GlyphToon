@@ -360,11 +360,14 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[:2] == ["api", "inspect"]:
                 return self.api_inspect(parts[2])
             if len(parts) == 3 and parts[:2] == ["api", "render"]:
-                return self.api_render(parts[2], q.get("fmt", ["jpg"])[0], save=False)
+                return self.api_render(parts[2], q.get("fmt", ["jpg"])[0], save=False,
+                                       stage=q.get("stage", [""])[0])
             if len(parts) == 3 and parts[:2] == ["api", "save"]:
                 return self.api_render(parts[2], q.get("fmt", ["png"])[0], save=True)
             if len(parts) == 3 and parts[:2] == ["api", "preview_clean"]:
                 return self.api_preview_clean(parts[2])
+            if len(parts) == 3 and parts[:2] == ["api", "detect"]:
+                return self.api_detect(parts[2])
             if len(parts) == 4 and parts[:2] == ["api", "mask"]:
                 return self.api_mask(parts[2], parts[3], write=True)
         except ValueError as e:
@@ -568,6 +571,16 @@ class Handler(BaseHTTPRequestHandler):
                     b.auto = True
         self._send(200, {"blocks": [block_json(b) for b in page.blocks]})
 
+    def api_detect(self, pid):
+        """Stage 1: find the text boxes only (no OCR). Boxes are kept for the Scan stage."""
+        page = PAGES.get(pid)
+        if not page:
+            return self._fail("unknown page", 404)
+        req = json.loads(self._body() or b"{}")
+        boxes = ocr_mod.detect_page(page, force=bool(req.get("force", False)))
+        self._send(200, {"boxes": [list(b[:4]) for b in boxes], "kinds": [b[4] for b in boxes],
+                         "scanned": page.blocks is not None})
+
     def api_ocr_box(self, pid):
         """Run OCR on a single user-drawn box [x0, y0, x1, y1] on page pid."""
         page = PAGES.get(pid)
@@ -742,7 +755,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- render ------------------------------------------------------------
 
-    def api_render(self, pid, fmt, save):
+    def api_render(self, pid, fmt, save, stage=""):
         page = PAGES.get(pid)
         if not page:
             return self._fail("unknown page", 404)
@@ -764,7 +777,11 @@ class Handler(BaseHTTPRequestHandler):
                     f.write(data)
                 return self._send(200, {"path": out})
             return self._send(200, data, "image/vnd.adobe.photoshop")
-        img = render_page(page, settings, edits, extra, deleted, prev_page=prev_p, next_page=next_p)
+        if stage == "clean":  # the Inpaint stage on its own: text removed, nothing lettered yet
+            img, _text = render_page(page, settings, edits, extra, deleted,
+                                     prev_page=prev_p, next_page=next_p, layers=True)
+        else:
+            img = render_page(page, settings, edits, extra, deleted, prev_page=prev_p, next_page=next_p)
         if fmt not in ("png", "jpg", "webp"):
             fmt = "jpg"
         buf = io.BytesIO()
