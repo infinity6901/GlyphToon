@@ -430,7 +430,11 @@ function normalizePage(p){p.manuals=p.manuals||[];p.deletedIds=p.deletedIds||[];
 function removePage(i){
   const wasCur=i===cur;
   const gone=pages[i];
+  closeMaskEditor();   // it remembers a page index
+  dropPreviews(gone);
+  [pages[i-1],pages[i+1]].forEach(n=>{if(n){n.stale=true;n.cleanStale=true}});   // their neighbour changed
   pages.splice(i,1);
+  if(i<cur)cur--;
   if(gone)api('/api/close_page',{method:'POST',body:JSON.stringify({id:gone.id})}).catch(()=>{});
   if(cur>=pages.length)cur=pages.length-1;
   if(!pages.length){
@@ -444,6 +448,8 @@ async function clearAll(){
   if(!pages.length)return;
   if(!confirm('Close all pages? Your unsaved text edits will be lost (use Backup edits first to keep them).'))return;
   try{await api('/api/clear_pages',{method:'POST',body:'{}'})}catch(e){}
+  closeMaskEditor();
+  pages.forEach(dropPreviews);
   pages=[];cur=-1;renderN++;
   rebuildStack();
   drawBlocks();drawPages();updateNav();status('');toast('All pages closed.');
@@ -478,6 +484,21 @@ async function scanAll(){
     setTimeout(()=>setProgress(null),300);
   }
 }
+// ---- split bubbles: both halves must carry the same words
+function seamPartners(p,b){
+  if(!b.seam_key)return [];
+  const out=[];
+  pages.forEach(op=>{
+    if(op===p||!op.blocks)return;
+    const m=op.blocks.find(x=>x.seam_key===b.seam_key);
+    if(m)out.push({page:op,block:m});
+  });
+  return out;
+}
+function copyTranslation(from,to){
+  if(to.orig_text===undefined)to.orig_text=to.text;
+  to.text=from.text;to.translated=true;to.seamCopy=true;to.reviewed=false;
+}
 async function ensureScanned(p,idx,force=false){
   normalizePage(p);
   if(p.scanned&&!force)return;
@@ -489,6 +510,10 @@ async function ensureScanned(p,idx,force=false){
   p.translated=false;   // fresh scan: translation state reset
   p.origTextById={};     // {blockId: korean text} captured from scan
   p.blocks.forEach(b=>{p.origTextById[b.id]=b.text});
+  p.blocks.forEach(b=>{   // the other half may be translated already
+    const m=seamPartners(p,b).find(x=>x.block.translated);
+    if(m)copyTranslation(m.block,b);
+  });
 }
 async function select(i,{scroll=true}={}){
   if(maskEd&&maskEd.i!==i)closeMaskEditor();
@@ -508,18 +533,26 @@ async function select(i,{scroll=true}={}){
 async function rescan(){
   if(cur<0)return;
   const i=cur, p=pages[i];
-  pushUndo(p);p.scanned=false;p.preview=null;p.stale=true;p.manuals=[];p.deletedIds=[];p.deletedBoxes=[];p.translated=false;p.origTextById={};
+  pushUndo(p);p.scanned=false;dropPreviews(p);updateSlotVisual(i);p.stale=true;p.manuals=[];p.deletedIds=[];p.deletedBoxes=[];p.translated=false;p.origTextById={};
   try{await ensureScanned(p,i,true)}catch(err){status('');toast(err.message);return}
   drawPages();drawBlocks();drawBoxesFor(i);queue(0);
+}
+// Preview images are blob URLs: they stay in browser memory until revoked.
+function dropPreviews(p){
+  if(!p)return;
+  if(p.preview)URL.revokeObjectURL(p.preview);
+  if(p.cleanUrl)URL.revokeObjectURL(p.cleanUrl);
+  p.preview=p.cleanUrl=null;
 }
 async function renderToPreview(p,idx){
   if(fontId==null)throw new Error('Pick a font first.');
   const i=idx!=null?idx:pages.indexOf(p);
   const blob=await (await api('/api/render/'+p.id+'?fmt=jpg',{method:'POST',body:payload(p,i)})).blob();
+  if(!pages.includes(p))return;   // closed while rendering
   const old=p.preview;
   p.preview=URL.createObjectURL(blob);p.stale=false;
   if(old)URL.revokeObjectURL(old);
-  updateSlotVisual(i);
+  updateSlotVisual(pages.indexOf(p));
 }
 // One page through every stage of the current work mode. Translation trouble never blocks the render.
 async function runPipeline(p,i){
@@ -591,7 +624,7 @@ function syncSeamEdit(b){
 // ---- undo / redo (per page, bubble text + on/off + drawn/deleted bubbles)
 function snapPage(p){
   return JSON.stringify({
-    blocks:(p.blocks||[]).map(b=>({id:b.id,box:b.box,text:b.text,enabled:b.enabled,flat:b.flat,auto:b.auto,bg:b.bg,color:b.color,orig_text:b.orig_text,clean_mode:b.clean_mode||'auto',sfx_cat:b.sfx_cat,sfx_style:b.sfx_style||'auto',sfx_tilt:b.sfx_tilt,sfx_outline:b.sfx_outline,sfx_shadow:b.sfx_shadow})),
+    blocks:p.blocks||[],
     manuals:p.manuals||[],deletedIds:p.deletedIds||[],deletedBoxes:p.deletedBoxes||[],translated:p.translated});
 }
 function pushUndo(p){
@@ -605,6 +638,9 @@ function pushUndo(p){
 }
 function applySnap(p,s){
   const d=JSON.parse(s);
+  // mask strokes live on the server and are not part of page undo: keep the current counts
+  const strokes={};(p.blocks||[]).forEach(b=>{strokes[b.id]=b.strokes});
+  d.blocks.forEach(b=>{if(b.id in strokes)b.strokes=strokes[b.id]});
   p.blocks=d.blocks;p.manuals=d.manuals||[];p.deletedIds=d.deletedIds||[];p.deletedBoxes=d.deletedBoxes||[];
   p.translated=!!d.translated;p.scanned=true;
 }
@@ -871,6 +907,8 @@ async function compareCleaning(bid){
   try{
     status('Rendering cleaning preview…',true);
     const blob=await (await api('/api/preview_clean/'+p.id,{method:'POST',body:JSON.stringify({block_id:bid})})).blob();
+    if(compareBlockId!==bid){status('');return}   // dialog closed meanwhile
+    if(window._cmpUrl)URL.revokeObjectURL(window._cmpUrl);
     window._cmpUrl=URL.createObjectURL(blob);
     $('cmpPreviewImg').src=window._cmpUrl;
     status('');
@@ -1225,6 +1263,20 @@ function boxMatch(a,b){
   const areaA=(a[2]-a[0])*(a[3]-a[1]),areaB=(b[2]-b[0])*(b[3]-b[1]);
   return inter/Math.max(1,Math.min(areaA,areaB));
 }
+// Which open page each backup entry belongs to: full name first, then file name, then position.
+// A page is used once, and "same position" wins among equal names.
+function matchBackupPages(saved){
+  const base=n=>(n||'').split('/').pop(), used=new Set(), out=saved.map(()=>-1);
+  [(p,sp)=>p.name===sp.name, (p,sp)=>base(p.name)===base(sp.name), null].forEach(same=>{
+    saved.forEach((sp,i)=>{
+      if(out[i]>=0)return;
+      const ok=k=>!!pages[k]&&!used.has(k)&&(!same||same(pages[k],sp));
+      const k=ok(i)?i:(same?pages.findIndex((_,k)=>ok(k)):-1);
+      if(k>=0){out[i]=k;used.add(k)}
+    });
+  });
+  return out;
+}
 async function restoreProject(data){
   if(!data||data.app!=='GlyphToon'||!Array.isArray(data.pages))throw new Error('That is not a GlyphToon edits backup.');
   let matched=0;
@@ -1241,10 +1293,9 @@ async function restoreProject(data){
     $('vSize').textContent=$('size').value+'%';$('vSpacing').textContent=$('spacing').value+'%';$('vBold').textContent=$('bold').value;
   }
   if(data.fmt)$('fmt').value=data.fmt;
+  const targets=matchBackupPages(data.pages);
   for(let i=0;i<data.pages.length;i++){
-    const sp=data.pages[i];
-    let idx=pages.findIndex(p=>p.name===sp.name||p.name.split('/').pop()===(sp.name||'').split('/').pop());
-    if(idx<0&&pages[i])idx=i;
+    const sp=data.pages[i], idx=targets[i];
     if(idx<0)continue;
     const p=normalizePage(pages[idx]);
     status(`Restoring ${idx+1}/${pages.length}…`,true);
@@ -1350,6 +1401,7 @@ async function trLoadSettings(){
     $('sTrProvider').value=s.translate_provider||'gemini';
     $('sTrModel').value=s.translate_model||'';
     $('sTrBaseUrl').value=s.translate_base_url||'http://127.0.0.1:11434/v1';
+    trKeyCleared=false;
     $('sTrKey').value='';
     $('sTrKey').placeholder=s.translate_api_key_set?'Saved (leave blank to keep)':(s.translate_api_key_env?'Using env var':'Leave empty for local servers');
     $('btnClearTrKey').style.display=s.translate_api_key_set?'':'none';
@@ -1408,8 +1460,11 @@ async function translatePage(){
 }
 async function translateSingle(p,i){
   if(trAbort)return;
-  const blocks=allBlocks(p).filter(b=>b.enabled&&b.text&&b.text.trim());
-  if(!blocks.length){toast('No enabled bubbles with text on this page.');return}
+  const enabled=allBlocks(p).filter(b=>b.enabled&&b.text&&b.text.trim());
+  if(!enabled.length){toast('No enabled bubbles with text on this page.');return}
+  // a half already filled in from the neighbouring page is not sent a second time
+  const blocks=enabled.filter(b=>!(b.seamCopy&&b.translated));
+  if(!blocks.length){p.translated=true;drawBlocks();return {applied:0,total:0}}
   const s=trSettings();
   const glossaryLines=(s.glossary||'').split('\n').map(l=>l.trim()).filter(l=>l);
   const glossaryParts=glossaryLines.map(l=>{
@@ -1443,7 +1498,8 @@ async function translateSingle(p,i){
       if(sfxTags[b.id]!==undefined)b.sfx_cat=sfxTags[b.id];
       if(trans[b.id]!==undefined){
         if(b.orig_text===undefined)b.orig_text=(p.origTextById&&p.origTextById[b.id])||b.text;
-        b.text=trans[b.id];b.translated=true;b.reviewed=false;applied++;
+        b.text=trans[b.id];b.translated=true;b.seamCopy=false;b.reviewed=false;applied++;
+        seamPartners(p,b).forEach(x=>{copyTranslation(b,x.block);x.page.stale=true;x.page.cleanStale=true});
       }
     });
     const missing=(res.missing||[]).length;
@@ -1474,7 +1530,7 @@ async function translateAllPages(){
   const origHtml=btn.innerHTML;
   btn.classList.add('danger');btn.textContent='Stop translating';
   setProgress(0);
-  let done=0,totalApplied=0;
+  let done=0,failed=0,totalApplied=0;
   try{
     for(let i=0;i<pages.length;i++){
       if(trAbort)break;
@@ -1489,11 +1545,11 @@ async function translateAllPages(){
         done++;totalApplied+=(r&&r.applied)||0;
         if(i===cur)drawBlocks();
       }catch(err){
-        // one page failed: keep going
+        if(!trAbort)failed++;   // one page failed: keep going
       }
     }
     status('');
-    toast(trAbort?`Translation stopped (${done}/${untr.length} pages, ${totalApplied} bubbles).`:`Translated ${untr.length} page(s), ${totalApplied} bubbles.`,5000);
+    toast(trAbort?`Translation stopped (${done}/${untr.length} pages, ${totalApplied} bubbles).`:`Translated ${done} page(s), ${totalApplied} bubbles.`+(failed?` ${failed} page(s) failed.`:''),failed?8000:5000);
   }catch(err){status('');toast(err.message);}
   finally{
     trRunning=false;trAbort=false;
@@ -1503,7 +1559,7 @@ async function translateAllPages(){
 }
 
 // ---- settings
-let appCfg={},modelStatus={},deviceStatus={},appPaths={};
+let appCfg={},modelStatus={},deviceStatus={},appPaths={},scanKeys=[];
 const DET_SHORT={rapidocr:'RapidOCR',ctd:'CTD',ysgyolo:'YSGYolo',koharu:'Koharu'};
 const REC_SHORT={rapidocr_v4:'PP-v4',ppocr_v5_en:'EN v5',ppocr_v5_ko:'KO v5',manga_ocr:'MangaOCR',vlm:'VLM'};
 function updateOcrPill(){
@@ -1517,6 +1573,9 @@ async function loadAppSettings(){
     appCfg=r.settings||{};modelStatus=r.models||{};deviceStatus=r.device||{};appPaths=r.paths||{};
     if(appCfg.default_fmt&&!loadPrefs().fmt)$('fmt').value=appCfg.default_fmt;
     if(appPaths.output){$('outPath').textContent='Saves go to '+appPaths.output;$('outPath').title=appPaths.output}
+    scanKeys=r.scan_keys||[];
+    $('sCleanMode').value=appCfg.inpaint_clean_mode||'auto';
+    $('sCleanEngine').value=appCfg.inpaint_engine||'auto_hybrid';
     updateOcrPill();
     await trLoadSettings();
   }catch(e){}
@@ -1691,17 +1750,27 @@ async function saveSettings(){
     translate_context_lines:$('sTrCtx').value===''?6:+$('sTrCtx').value,
     translate_rpm_limit:$('sTrRpm').value===''?10:+$('sTrRpm').value,
   };
+  const rescan=scanKeys.some(k=>k in body&&String(body[k])!==String(appCfg[k]??''));
+  if(rescan&&pages.some(p=>p.scanned)&&!confirm('These settings change how text is read, so scanned pages must be scanned again. Text edits and translations on them will be discarded (use Backup edits first to keep them). Save anyway?'))return;
   try{
     const r=await (await api('/api/settings',{method:'POST',body:JSON.stringify(body)})).json();
+    trKeyCleared=false;vlmKeyCleared=false;
     appCfg=r.settings;modelStatus=r.models;deviceStatus=r.device||deviceStatus;
     if(appCfg.default_fmt&&!loadPrefs().fmt)$('fmt').value=appCfg.default_fmt;
     updateOcrPill();
     closeSettings();
     if(r.ocr_changed){
-      pages.forEach((p,i)=>{p.scanned=false;p.blocks=null;p.preview=null;p.stale=true;updateSlotVisual(i)});
+      closeMaskEditor();
+      pages.forEach((p,i)=>{
+        dropPreviews(p);
+        p.scanned=false;p.blocks=null;p.detected=false;p.detBoxes=null;p.translated=false;p.origTextById={};
+        p.deletedIds=[];p.deletedBoxes=[];p.undoStack=[];p.redoStack=[];p.stale=true;updateSlotVisual(i);
+      });
       drawPages();drawBlocks();drawBoxesAll();
       toast('Settings saved. Click Process Page or Process All to scan with the new settings.');
     }else{
+      pages.forEach(p=>{p.stale=true;p.cleanStale=true});   // cleaning settings may have changed
+      queue(0);
       toast('Settings saved.');
     }
   }catch(err){toast(err.message)}
@@ -1880,6 +1949,7 @@ async function stageInpaint({stay=false}={}){
     await ensureScanned(p,i);drawPages();drawBlocks();
     status('Inpainting…',true);
     const blob=await (await api('/api/render/'+p.id+'?fmt=jpg&stage=clean',{method:'POST',body:payload(p,i)})).blob();
+    if(!pages.includes(p)){status('');return}
     const old=p.cleanUrl;p.cleanUrl=URL.createObjectURL(blob);p.cleanStale=false;
     if(old)URL.revokeObjectURL(old);
     status('');

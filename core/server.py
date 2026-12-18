@@ -15,7 +15,7 @@ import threading
 
 import numpy as np
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse, parse_qs
+from urllib.parse import quote, unquote, urlparse, parse_qs
 
 from . import ocr as ocr_mod
 from . import translate as tmod
@@ -26,7 +26,8 @@ import cv2
 from .config import (
     Page, SETTINGS_PATH, OUT_DIR, FONT_DIR, MODELS_DIR,
     IMG_EXT, MAX_CBZ_ENTRIES, MAX_CBZ_ENTRY_BYTES, MAX_UPLOAD_BYTES,
-    MAX_CBZ_BYTES, MAX_PAGES, APP_VERSION, MODEL_SPECS, _public_settings,
+    MAX_CBZ_BYTES, MAX_CBZ_TOTAL_BYTES, MAX_PAGES, APP_VERSION, MODEL_SPECS, _public_settings,
+    SCAN_KEYS, MODEL_KEYS,
     save_app_settings, load_app_settings, get_models_status,
     download_model,
 )
@@ -58,6 +59,27 @@ SEAM_OVL = ocr_mod.SEAM_OVL
 def safe_stem(name):
     stem = os.path.splitext(os.path.basename(name))[0]
     return re.sub(r"[^\w.\- ]", "_", stem)[:100] or "page"
+
+
+def safe_title(title):
+    """Like safe_stem for a title that has no file extension ("Vol. 2" stays whole)."""
+    return re.sub(r"[^\w.\- ]", "_", title)[:100].strip(" .") or "pages"
+
+
+def content_disposition(filename):
+    """HTTP headers are latin-1 only: ASCII fallback plus the real name in UTF-8 (RFC 6266)."""
+    ascii_name = re.sub(r'[^\x20-\x7e]|["\\]', "_", filename)
+    return "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (ascii_name, quote(filename, safe=""))
+
+
+def invalidate_scans():
+    """Scan settings changed: forget every detection/OCR result so the next scan really runs."""
+    SEAM_CACHE.clear()
+    for page in list(PAGES.values()):
+        with _lock_for_page(page.id):
+            page.blocks = page.det_boxes = page.bubble_hulls = page.seam_neighbors = None
+            page.manual.clear()
+            page.erase_cache.clear()
 
 
 def unique_path(path):
@@ -255,6 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                 "settings": _public_settings(cfg),
                 "models": get_models_status(cfg),
                 "device": get_device_status(cfg),
+                "scan_keys": list(SCAN_KEYS),
                 "paths": {"output": OUT_DIR, "fonts": FONT_DIR, "models": MODELS_DIR, "settings": SETTINGS_PATH},
             })
         if parts[:2] == ["api", "mask"] and len(parts) == 4:
@@ -414,6 +437,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._fail(f"Too many images in that archive (max {MAX_CBZ_ENTRIES}).")
         if len(PAGES) + len(infos) > MAX_PAGES:
             return self._fail("Too many pages are open. Close some pages first.")
+        if sum(i.file_size for i in infos if i.file_size <= MAX_CBZ_ENTRY_BYTES) > MAX_CBZ_TOTAL_BYTES:
+            return self._fail("That archive unpacks to more than %d MB. Split it into smaller files."
+                              % (MAX_CBZ_TOTAL_BYTES // (1024 * 1024)))
         infos.sort(key=lambda i: natural_key(i.filename))
         comicinfo = None
         for i in zf.infolist():
@@ -453,7 +479,7 @@ class Handler(BaseHTTPRequestHandler):
         title = BOOKS[first_book]["name"] if first_book else "GlyphToon pages"
         comicinfo = BOOKS[first_book]["comicinfo"] if first_book else None
         os.makedirs(OUT_DIR, exist_ok=True)
-        out = unique_path(os.path.join(OUT_DIR, f"{safe_stem(title)}_retyped.cbz"))
+        out = unique_path(os.path.join(OUT_DIR, f"{safe_title(title)}_retyped.cbz"))
         width = len(str(len(items)))
         download = "download=1" in urlparse(self.path).query
         written = 0
@@ -486,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(out, "rb") as f:
                 data = f.read()
             return self._send(200, data, "application/zip", headers={
-                "Content-Disposition": 'attachment; filename="%s_retyped.cbz"' % safe_stem(title),
+                "Content-Disposition": content_disposition("%s_retyped.cbz" % safe_title(title)),
             })
         self._send(200, {"path": out, "pages": written})
 
@@ -494,46 +520,47 @@ class Handler(BaseHTTPRequestHandler):
         data = self._body(25 * 1024 * 1024)
         name = os.path.basename(unquote(self.headers.get("X-Filename", "font.ttf")))
         os.makedirs(FONT_DIR, exist_ok=True)
-        if name.lower().endswith(".zip"):
-            # A whole font pack: keep the zip in the fonts folder (it will be
-            # re-unpacked harmlessly on later refreshes) and unpack it now.
-            zpath = os.path.join(FONT_DIR, re.sub(r"[^\w.\- ]", "_", name))
-            with open(zpath, "wb") as f:
-                f.write(data)
-            extracted = _extract_font_zip(zpath)
-            if not extracted:
-                try:
-                    os.remove(zpath)
-                except OSError:
-                    pass
-                return self._fail("That zip didn't contain any usable .ttf/.otf fonts.")
-            fonts = list_fonts(refresh=True)
-            fid = next((f["id"] for f in fonts if f["path"] in extracted), None)
-            if fid is None:  # de-duplicated against an identical installed font
-                bases = {os.path.basename(p).lower() for p in extracted}
-                fid = next((f["id"] for f in fonts
-                            if os.path.basename(f["path"]).lower() in bases), None)
-            return self._send(200, {"id": fid})
-        if not name.lower().endswith((".ttf", ".otf")):
+        safe = re.sub(r"[^\w.\- ]", "_", name)
+        path = os.path.join(FONT_DIR, safe)
+        tmp = path + ".upload"  # neither a font nor a zip extension, so it is never listed
+        if not name.lower().endswith((".zip", ".ttf", ".otf")):
             return self._fail("Please choose a .ttf/.otf font file, or a .zip font pack.")
-        path = os.path.join(FONT_DIR, re.sub(r"[^\w.\- ]", "_", name))
-        with open(path, "wb") as f:
+        with open(tmp, "wb") as f:
             f.write(data)
         try:
-            ImageFont.truetype(path, 12)
-        except Exception:
-            os.remove(path)
-            return self._fail("That file isn't a usable font.")
-        list_fonts(refresh=True)
-        fonts = list_fonts()
-        fid = next((f["id"] for f in fonts if f["path"] == path), None)
-        self._send(200, {"id": fid})
+            if name.lower().endswith(".zip"):
+                # A whole font pack: keep the zip in the fonts folder (it will be
+                # re-unpacked harmlessly on later refreshes) and unpack it now.
+                extracted = _extract_font_zip(tmp, os.path.join(FONT_DIR, os.path.splitext(safe)[0].strip() or "fontpack"))
+                if not extracted:
+                    return self._fail("That zip didn't contain any usable .ttf/.otf fonts.")
+                os.replace(tmp, path)
+                fonts = list_fonts(refresh=True)
+                fid = next((f["id"] for f in fonts if f["path"] in extracted), None)
+                if fid is None:  # de-duplicated against an identical installed font
+                    bases = {os.path.basename(p).lower() for p in extracted}
+                    fid = next((f["id"] for f in fonts
+                                if os.path.basename(f["path"]).lower() in bases), None)
+                return self._send(200, {"id": fid})
+            try:
+                ImageFont.truetype(io.BytesIO(data), 12)
+            except Exception:
+                return self._fail("That file isn't a usable font.")
+            os.replace(tmp, path)
+            fonts = list_fonts(refresh=True)
+            self._send(200, {"id": next((f["id"] for f in fonts if f["path"] == path), None)})
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     def api_save_settings(self):
         req = json.loads(self._body() or b"{}")
-        cfg, changed = save_app_settings(req)
-        if changed:
-            SEAM_CACHE.clear()
+        before = load_app_settings()
+        cfg, _changed = save_app_settings(req)
+        rescan = any(before.get(k) != cfg.get(k) for k in SCAN_KEYS)
+        if rescan:
+            invalidate_scans()
+        if any(before.get(k) != cfg.get(k) for k in MODEL_KEYS):
             with ocr_mod._ocr_lock:
                 ocr_mod._ocr_cache.clear()
             from .inpaint import clear_inpaint_cache, clear_lama_sessions
@@ -545,7 +572,7 @@ class Handler(BaseHTTPRequestHandler):
             "settings": _public_settings(cfg),
             "models": get_models_status(cfg),
             "device": get_device_status(cfg),
-            "ocr_changed": changed,
+            "ocr_changed": rescan,
         })
 
     def api_download_model(self):
@@ -565,12 +592,6 @@ class Handler(BaseHTTPRequestHandler):
         next_p = PAGES.get(req.get("next_id")) if req.get("next_id") else None
         force = bool(req.get("force", True))
         scan_page(page, force=force, prev_page=prev_p, next_page=next_p)
-        # Offline SFX classification for the freshly scanned blocks
-        sfx_mod.sync_blocks_sfx(page.blocks)
-        if load_app_settings().get("det_include_sfx"):
-            for b in page.blocks:
-                if getattr(b, "sfx_cat", "dialogue") != "dialogue":
-                    b.auto = True
         self._send(200, {"blocks": [block_json(b) for b in page.blocks]})
 
     def api_detect(self, pid):
@@ -632,6 +653,8 @@ class Handler(BaseHTTPRequestHandler):
         for k in [k for k in SEAM_CACHE if pid in k]:
             del SEAM_CACHE[k]
         tmod.cancel_translations(pid)
+        from .inpaint import clear_inpaint_cache
+        clear_inpaint_cache()  # its crops may belong to the closed page
         if page is not None and page.book and not any(p.book == page.book for p in PAGES.values()):
             BOOKS.pop(page.book, None)
         self._send(200, {"closed": page is not None})

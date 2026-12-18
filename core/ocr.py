@@ -5,11 +5,13 @@ import os
 import threading
 import re
 import urllib.request
+from dataclasses import replace
 
 import cv2
 import numpy as np
 from PIL import Image
 
+from . import sfx as sfx_mod
 from .config import (
     Block, Line, load_app_settings, model_file_path, is_model_ready,
     find_ysgyolo_model,
@@ -437,6 +439,41 @@ def _tiles(H, W):
         y += TILE - OVL
 
 
+def _overlap_of_smaller(a, b):
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return ix * iy / max(1, smaller)
+
+
+def _join_cut_boxes(cut, accepted):
+    """Boxes (x0, y0, x1, y1, kind) clipped by a tile edge. Drop those another tile saw whole; join the
+    rest (the pieces of one box taller than the tile overlap) into their union."""
+    pieces = []
+    for c in cut:
+        area = max(1, (c[2] - c[0]) * (c[3] - c[1]))
+        covered = any(
+            (len(a) < 5 or a[4] == c[4])
+            and max(0, min(a[2], c[2]) - max(a[0], c[0])) * max(0, min(a[3], c[3]) - max(a[1], c[1])) >= 0.6 * area
+            for a in accepted)
+        if not covered:
+            pieces.append(c)
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(pieces)):
+            for j in range(i + 1, len(pieces)):
+                a, b = pieces[i], pieces[j]
+                if a[4] == b[4] and _overlap_of_smaller(a, b) >= 0.5:
+                    pieces[i] = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]), a[4])
+                    del pieces[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return pieces
+
+
 def detect_boxes(img, cfg=None, bubble_hulls_out=None):
     """Stage 1 - DETECT: find where the text is, without reading it.
     Returns [(x0, y0, x1, y1, kind)] in page coordinates; kind is 'line' (one text line) or 'bubble'
@@ -447,10 +484,14 @@ def detect_boxes(img, cfg=None, bubble_hulls_out=None):
     use_rapid_rec = rec_mode in ("rapidocr_v4", "ppocr_v5_en", "ppocr_v5_ko")
     H, W = img.shape[:2]
     boxes = []
+    cut_boxes, cut_hulls = [], []  # touching a tile's inner edge: maybe only part of the text
 
     def add(x0, y0, x1, y1, kind, lo, hi):
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
-        if x1 - x0 < 10 or y1 - y0 < 8 or y0 < lo or y1 > hi:
+        if x1 - x0 < 10 or y1 - y0 < 8:
+            return
+        if y0 < lo or y1 > hi:
+            cut_boxes.append((x0, y0, x1, y1, kind))
             return
         for ex in boxes:  # the same text seen from two overlapping tiles
             if ex[4] == kind and _iou(ex, (x0, y0, x1, y1)) >= 0.45:
@@ -473,8 +514,10 @@ def detect_boxes(img, cfg=None, bubble_hulls_out=None):
                     add(bx0, by0 + ys, bx1, by1 + ys, "sfx", lo, hi)
                 elif cls == "bubble" and bubble_hulls_out is not None:
                     hb = (int(bx0), int(by0 + ys), int(bx1), int(by1 + ys))
-                    if hb[2] - hb[0] >= 16 and hb[3] - hb[1] >= 16 and hb[1] >= lo and hb[3] <= hi:
-                        if not any(_iou(ex, hb) >= 0.45 for ex in bubble_hulls_out):
+                    if hb[2] - hb[0] >= 16 and hb[3] - hb[1] >= 16:
+                        if hb[1] < lo or hb[3] > hi:
+                            cut_hulls.append(hb + ("hull",))
+                        elif not any(_iou(ex, hb) >= 0.45 for ex in bubble_hulls_out):
                             bubble_hulls_out.append(hb)
         elif det_mode == "ysgyolo":
             model_path = find_ysgyolo_model(cfg)
@@ -493,6 +536,9 @@ def detect_boxes(img, cfg=None, bubble_hulls_out=None):
                 x0, y0 = int(max(0, pts[:, 0].min())), int(max(0, pts[:, 1].min()))
                 x1, y1 = int(min(cw, pts[:, 0].max())), int(min(ch, pts[:, 1].max()))
                 add(x0, y0 + ys, x1, y1 + ys, "line", lo, hi)
+    boxes.extend(_join_cut_boxes(cut_boxes, boxes))
+    if bubble_hulls_out is not None:
+        bubble_hulls_out.extend(h[:4] for h in _join_cut_boxes(cut_hulls, bubble_hulls_out))
     boxes.sort(key=lambda b: (b[1], b[0]))
     return boxes
 
@@ -1285,7 +1331,6 @@ def group_lines(lines):
         text = " ".join(l.text for l in g)
         blocks.append((y0, x0, (x0, y0, x1, y1), text, lh, g))
     blocks.sort(key=lambda b: (b[0], b[1]))
-    from . import sfx as sfx_mod
     out = []
     for i, b in enumerate(blocks):
         glines = b[5]
@@ -1457,19 +1502,17 @@ def _boxes_overlap(a, b, min_ratio=0.12):
 
 
 def _shift_block(b, dy, seam_side, seam_key):
-    return Block(
-        id=b.id,
-        box=(b.box[0], b.box[1] + dy, b.box[2], b.box[3] + dy),
-        text=b.text,
-        line_h=b.line_h,
-        lines=[Line((l.box[0], l.box[1] + dy, l.box[2], l.box[3] + dy), l.text, l.score) for l in b.lines],
-        flat=b.flat,
-        auto=b.auto,
-        bg=b.bg,
-        color=b.color,
-        avail=(b.avail[0], b.avail[1] + dy, b.avail[2], b.avail[3] + dy),
-        roi=(b.roi[0], b.roi[1] + dy, b.roi[2], b.roi[3] + dy),
-        mask=b.mask,
+    def moved(box):
+        return None if box is None else (box[0], box[1] + dy, box[2], box[3] + dy)
+
+    return replace(
+        b,
+        box=moved(b.box),
+        lines=[replace(l, box=moved(l.box), bubble_box=moved(l.bubble_box)) for l in b.lines],
+        avail=moved(b.avail),
+        roi=moved(b.roi),
+        bubble_box=moved(b.bubble_box),
+        strokes=[],
         seam=seam_side,
         seam_key=seam_key,
     )
@@ -1534,6 +1577,11 @@ def scan_page(page, force=False, prev_page=None, next_page=None):
                 blocks.sort(key=lambda b: (b.box[1], b.box[0]))
                 for i, b in enumerate(blocks):
                     b.id = i
+
+        sfx_mod.sync_blocks_sfx(blocks)
+        for b in blocks:
+            if b.sfx_cat != sfx_mod.DEFAULT_SFX_CAT:  # sound effects follow the "include SFX" setting
+                b.auto = bool(cfg.get("det_include_sfx"))
 
         page.blocks = blocks
         page.seam_neighbors = neighbors

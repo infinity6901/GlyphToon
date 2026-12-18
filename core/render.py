@@ -1,10 +1,13 @@
 """GlyphToon core render — fonts, layout, erase, render page, inspect bubbles."""
 import functools
+import hashlib
+import io
 import os
 import re
 import sys
 import threading
 import zipfile
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -180,7 +183,7 @@ def build_manual_block(page, spec):
     for k in ("sfx_tilt", "sfx_outline"):
         if spec.get(k) is not None:
             setattr(blk, k, spec[k])
-    if "sfx_shadow" in spec:
+    if spec.get("sfx_shadow") is not None:
         blk.sfx_shadow = bool(spec["sfx_shadow"])
     try:  # a redrawn bubble at the same box may arrive with a fresh manual id
         if int(spec.get("id", blk.id)) < 0:
@@ -210,7 +213,7 @@ def _combined_blocks(page, edits, extra_blocks, deleted_ids):
         for k in ("sfx_tilt", "sfx_outline"):
             if e.get(k) is not None:
                 setattr(b, k, e[k])
-        if "sfx_shadow" in e:
+        if e.get("sfx_shadow") is not None:  # null means "auto"
             b.sfx_shadow = bool(e["sfx_shadow"])
         out.append((b, e.get("text", b.text), bool(e.get("enabled", b.auto))))
     for spec in extra_blocks or []:
@@ -247,20 +250,50 @@ def _layout_for_block(b, text, settings):
     return res, (cx, cy, w_lim, h_lim)
 
 
+def _place_on_canvas(b, dy, height, width):
+    """Copy of block `b` shifted down by `dy` and clipped to a height x width canvas, or None
+    when nothing of it is left. Every other field (brush `keep`, sfx_cat, ...) is carried over."""
+    X0, Y0, X1, Y1 = b.roi
+    cx0, cy0 = max(0, X0), max(0, Y0 + dy)
+    cx1, cy1 = min(width, X1), min(height, Y1 + dy)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return None
+
+    def cut(a):
+        if a is None:
+            return None
+        return np.ascontiguousarray(a[cy0 - (Y0 + dy):cy1 - (Y0 + dy), cx0 - X0:cx1 - X0])
+
+    bx0, by0, bx1, by1 = b.box
+    box = (max(0, bx0), max(0, min(height, by0 + dy)), min(width, bx1), max(0, min(height, by1 + dy)))
+    return replace(b, box=box, roi=(cx0, cy0, cx1, cy1), mask=cut(b.mask), keep=cut(b.keep))
+
+
+def _telea_in_place(img, b):
+    """Flat-fill one already-placed block straight into `img`."""
+    X0, Y0, X1, Y1 = b.roi
+    region = np.ascontiguousarray(img[Y0:Y1, X0:X1])
+    if region.shape[:2] == b.mask.shape[:2]:
+        img[Y0:Y1, X0:X1] = cv2.inpaint(region, b.mask, 3, cv2.INPAINT_TELEA)
+
+
 def erase_page(page, enabled_ids, extra_blocks=()):
     """enabled_ids: ids of detected blocks. extra_blocks: analyzed manual Blocks."""
     manual = list(extra_blocks or ())
     key = (tuple(sorted(enabled_ids)),
            tuple((b.id, b.box) for b in manual))
-    if key in page.erase_cache:
-        return page.erase_cache[key]
+    cached = page.erase_cache.get(key)  # one lookup: another thread may clear the dict
+    if cached is not None:
+        return cached
     out = page.bgr.copy()
     todo = [b for b in page.blocks if b.id in enabled_ids] + list(manual)
+    H, W = out.shape[:2]
     for b in todo:
-        X0, Y0, X1, Y1 = b.roi
-        region = np.ascontiguousarray(out[Y0:Y1, X0:X1])
-        region = cv2.inpaint(region, b.mask, 3, cv2.INPAINT_TELEA)
-        out[Y0:Y1, X0:X1] = region
+        if b.mask is None:
+            continue
+        placed = _place_on_canvas(b, 0, H, W)
+        if placed is not None:
+            _telea_in_place(out, placed)
     page.erase_cache.clear()
     page.erase_cache[key] = out
     return out
@@ -319,75 +352,33 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
         for b, _t, on in combined
     )
 
-    if top_pad == 0 and bot_pad == 0:
-        if use_inpaint:
-            base = page.bgr.copy()
-            for b, _t, on in combined:
-                if not on or b.mask is None:
-                    continue
-                mode = _effective_mode(b)
-                if mode == "floating":
-                    continue  # leave the original bubble pixels untouched
-                cleaned_rgb, _mask, _eng = clean_bubble(
-                    base, b, clean_mode=mode, engine=engine, settings=cfg)
-                base = cv2.cvtColor(cleaned_rgb, cv2.COLOR_RGB2BGR)
-        else:
-            base = erase_page(page, enabled_detected, enabled_manual)
+    if top_pad == 0 and bot_pad == 0 and not use_inpaint:
+        base = erase_page(page, enabled_detected, enabled_manual)
     else:
-        # Seam path: stitch strips first, then run the exact same clean_bubble()
-        # (LaMa / MI-GAN / flat fill) with y-shifted coordinates so neural
-        # inpainting works on seam-stitched webtoon strips too.
+        # Stitch the neighbouring strips on (seam bubbles), then clean bubble by bubble
+        # with y-shifted coordinates. Without seams this is just a copy of the page.
         parts = []
         if top_pad:
             parts.append(prev_page.bgr[-top_pad:])
         parts.append(page.bgr)
         if bot_pad:
             parts.append(next_page.bgr[:bot_pad])
-        base = np.vstack(parts).copy()
-        EH = base.shape[0]
+        base = np.vstack(parts)  # always a new array
         for b, _t, on in combined:
             if not on or b.mask is None:
                 continue
             mode = _effective_mode(b)
             if mode == "floating":
-                continue
-            X0, Y0, X1, Y1 = b.roi
-            y0s, y1s = Y0 + top_pad, Y1 + top_pad
-            my0, my1 = 0, b.mask.shape[0]
-            if y0s < 0:
-                my0 = -y0s
-                y0s = 0
-            if y1s > EH:
-                my1 -= (y1s - EH)
-                y1s = EH
-            if y1s <= y0s or my1 <= my0:
+                continue  # leave the original bubble pixels untouched
+            placed_block = _place_on_canvas(b, top_pad, base.shape[0], base.shape[1])
+            if placed_block is None:  # e.g. a seam half whose neighbour page was closed
                 continue
             if use_inpaint:
-                bx0, by0, bx1, by1 = b.box
-                shifted = Block(
-                    id=b.id,
-                    box=(bx0, max(0, by0 + top_pad), bx1, min(EH, by1 + top_pad)),
-                    text=b.text,
-                    line_h=b.line_h,
-                    lines=b.lines,
-                    bg=b.bg,
-                    color=b.color,
-                    flat=b.flat,
-                    auto=b.auto,
-                    avail=b.avail,
-                    roi=(X0, y0s, X1, y1s),
-                    mask=np.ascontiguousarray(b.mask[my0:my1, :]),
-                    clean_mode=getattr(b, "clean_mode", "auto"),
-                    sfx_cat=getattr(b, "sfx_cat", "dialogue"),
-                )
                 cleaned_rgb, _mask, _eng = clean_bubble(
-                    base, shifted, clean_mode=mode, engine=engine, settings=cfg)
+                    base, placed_block, clean_mode=mode, engine=engine, settings=cfg)
                 base = cv2.cvtColor(cleaned_rgb, cv2.COLOR_RGB2BGR)
             else:
-                region = np.ascontiguousarray(base[y0s:y1s, X0:X1])
-                mask = np.ascontiguousarray(b.mask[my0:my1, :])
-                if region.shape[:2] == mask.shape[:2]:
-                    base[y0s:y1s, X0:X1] = cv2.inpaint(region, mask, 3, cv2.INPAINT_TELEA)
+                _telea_in_place(base, placed_block)
 
     img = Image.fromarray(cv2.cvtColor(base, cv2.COLOR_BGR2RGB))
     clean_img = img  # the cleaned page, before any lettering is drawn
@@ -428,7 +419,7 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
             col = b.color
 
         # Floating mode: draw text beside the bubble instead of erasing it.
-        if getattr(b, "clean_mode", "auto") == "floating":
+        if _effective_mode(b) == "floating":  # per-bubble or the global setting
             x0, y0, x1, y1 = b.box
             # Try below-center first, then above-center, then right-center.
             candidates = [
@@ -440,7 +431,7 @@ def render_page(page, settings, edits, extra_blocks=None, deleted_ids=None,
             placed = False
             for fx, fy in candidates:
                 if 0 <= fx < W and 0 <= fy < H:
-                    top = fy - lh * len(lines) / 2
+                    top = fy + top_pad - lh * len(lines) / 2
                     for i, ln in enumerate(lines):
                         draw.text(
                             (fx, top + lh * (i + 0.5)),
@@ -545,6 +536,11 @@ _font_list = None
 _fonts_lock = threading.RLock()
 
 
+def font_id(path):
+    """Id derived from the path, so adding a font never renumbers the others (48 bits: safe in JS)."""
+    return int(hashlib.sha256(os.fsencode(path)).hexdigest()[:12], 16)
+
+
 def list_fonts(refresh=False):
     global _font_list
     with _fonts_lock:
@@ -600,17 +596,13 @@ def _extract_font_zip(zip_path, dest_dir=None):
                     out.append(target)
                     continue
                 data = zf.read(info)
+                ImageFont.truetype(io.BytesIO(data), 12)  # must really be a font
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(target, "wb") as f:
                     f.write(data)
-                ImageFont.truetype(target, 12)  # must really be a font
                 out.append(target)
             except Exception:
-                try:
-                    if os.path.isfile(target):
-                        os.remove(target)
-                except OSError:
-                    pass
+                continue
     return out
 
 
@@ -651,7 +643,7 @@ def _list_fonts_locked(refresh=False):
         seen.add(k)
         uniq.append(f)
     uniq.sort(key=lambda f: (not f["mine"], f["name"].lower(), f["style"]))
-    for i, f in enumerate(uniq):
-        f["id"] = i
+    for f in uniq:
+        f["id"] = font_id(f["path"])
     _font_list = uniq
     return uniq
